@@ -19,9 +19,7 @@ import {
   Edit3,
 } from 'lucide-react';
 import type { StudioQuestionItem } from '../../engine/exTestParser';
-import { renderRichMathHtml } from '../../engine/presentationExporter';
-import { renderTikzSnippetToSvg } from '../../engine/latexWasmCompiler';
-import { sanitizeSvgMarkup } from '../../engine/svgSanitizer';
+import { MathContent } from './MathContent';
 import {
   computeScoreAnalytics,
   ExamSubmissionRecord,
@@ -84,26 +82,7 @@ interface StudentSubmitResult {
 }
 
 function RichMathBlock({ content, tikzCode }: { content: string; tikzCode?: string }) {
-  const html = useMemo(() => renderRichMathHtml(content || ''), [content]);
-  const tikzSvg = useMemo(
-    () => (tikzCode ? sanitizeSvgMarkup(renderTikzSnippetToSvg(tikzCode)) : ''),
-    [tikzCode]
-  );
-
-  return (
-    <div className="space-y-2.5 overflow-x-auto">
-      <div
-        className="leading-relaxed text-slate-900 [&_.mjx-svg]:inline-block [&_.mjx-svg]:align-middle"
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
-      {tikzSvg && (
-        <div
-          className="flex justify-center py-2 [&_svg]:max-w-full [&_svg]:h-auto"
-          dangerouslySetInnerHTML={{ __html: tikzSvg }}
-        />
-      )}
-    </div>
-  );
+  return <MathContent content={content || ''} tikzCode={tikzCode} className="text-slate-900" />;
 }
 
 export const OnlineExamWorkspace: React.FC<OnlineExamWorkspaceProps> = ({

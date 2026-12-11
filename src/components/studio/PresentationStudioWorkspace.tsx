@@ -448,7 +448,7 @@ export const PresentationStudioWorkspace: React.FC<PresentationStudioWorkspacePr
 
                 {/* Question Prompt with crisp MathJax SVG */}
                 <div
-                  className="leading-relaxed [&_.mf-math-inline_svg]:inline [&_.mf-math-inline_svg]:h-[1.3em] [&_.mf-math-inline_svg]:align-middle"
+                  className="leading-relaxed"
                   dangerouslySetInnerHTML={{ __html: renderRichMathHtml(currentSlide.prompt) }}
                 />
 
@@ -511,7 +511,6 @@ export const PresentationStudioWorkspace: React.FC<PresentationStudioWorkspacePr
                             {opt.label}.
                           </span>
                           <span
-                            className="[&_.mf-math-inline_svg]:inline [&_.mf-math-inline_svg]:h-[1.25em] [&_.mf-math-inline_svg]:align-middle"
                             dangerouslySetInnerHTML={{ __html: renderRichMathHtml(opt.content) }}
                           />
                         </div>
@@ -540,7 +539,6 @@ export const PresentationStudioWorkspace: React.FC<PresentationStudioWorkspacePr
                       Lời giải chi tiết:
                     </div>
                     <div
-                      className="[&_.mf-math-inline_svg]:inline [&_.mf-math-inline_svg]:h-[1.25em] [&_.mf-math-inline_svg]:align-middle"
                       dangerouslySetInnerHTML={{ __html: renderRichMathHtml(currentSlide.solution) }}
                     />
                   </div>

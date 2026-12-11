@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Code2,
+  Copy,
   Download,
   FileArchive,
   Gamepad2,
+  Pencil,
   Plus,
   Presentation,
   Radio,
+  RotateCcw,
   Shuffle,
   Square,
   Table2,
@@ -34,6 +40,8 @@ import type { StudioQuestionItem, StudioQuestionKind } from '../../engine/exTest
 import { importDocxFromArrayBuffer } from '../../engine/docxImporter';
 import { exportDocxFile } from '../../engine/docxExporter';
 import { processDocumentText } from '../../engine/parser';
+import { MathContent } from './MathContent';
+import { QuestionEditorPanel } from './QuestionEditorPanel';
 
 export interface QuestionBankWorkspaceProps {
   incomingQuestions?: StudioQuestionItem[] | null;
@@ -46,6 +54,16 @@ export interface QuestionBankWorkspaceProps {
 
 type BankSubTab = 'bank' | 'matrix' | 'mixer';
 
+function shouldUseSingleColumnOptions(options: BankQuestionItem['options']): boolean {
+  return options.some(
+    (o) =>
+      o.content.length > 44 ||
+      o.content.includes('\\begin{') ||
+      o.content.includes('$$') ||
+      o.content.includes('\n')
+  );
+}
+
 export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   incomingQuestions,
   onOpenLatexInStudio,
@@ -57,6 +75,11 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   const [subTab, setSubTab] = useState<BankSubTab>('bank');
   const [bank, setBank] = useState<BankQuestionItem[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  // Inline Question Editor state (NO blocking modal popup)
+  const [editingQuestion, setEditingQuestion] = useState<BankQuestionItem | null>(null);
+  const [editingIsNew, setEditingIsNew] = useState(false);
+  const [expandedSolutions, setExpandedSolutions] = useState<Set<string>>(new Set());
 
   // Bank filters
   const [filterSubject, setFilterSubject] = useState<'all' | 'math' | 'physics' | 'chemistry'>('all');
@@ -154,6 +177,21 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     });
   }, [incomingQuestions]);
 
+  const hasActiveFilters =
+    filterSubject !== 'all' ||
+    filterGrade !== 'all' ||
+    filterLevel !== 'all' ||
+    filterKind !== 'all' ||
+    searchText.trim() !== '';
+
+  const handleClearFilters = () => {
+    setFilterSubject('all');
+    setFilterGrade('all');
+    setFilterLevel('all');
+    setFilterKind('all');
+    setSearchText('');
+  };
+
   const filteredBank = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return bank.filter((item) => {
@@ -165,7 +203,8 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       return (
         item.prompt.toLowerCase().includes(q) ||
         (item.topic || '').toLowerCase().includes(q) ||
-        (item.chapter || '').toLowerCase().includes(q)
+        (item.chapter || '').toLowerCase().includes(q) ||
+        (item.solution || '').toLowerCase().includes(q)
       );
     });
   }, [bank, filterGrade, filterKind, filterLevel, filterSubject, searchText]);
@@ -184,33 +223,91 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     });
   };
 
-  const handleAddBlankQuestion = async () => {
+  const toggleSolution = (id: string) => {
+    setExpandedSolutions((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleStartNewQuestion = () => {
     const now = Date.now();
-    const item: BankQuestionItem = {
+    const blank: BankQuestionItem = {
       id: `bk_custom_${now.toString(36)}`,
-      kind: 'mcq',
+      kind: filterKind === 'all' || filterKind === 'cluster' ? 'mcq' : filterKind,
       subject: filterSubject === 'all' ? 'math' : filterSubject,
       grade: filterGrade === 'all' ? '12' : filterGrade,
-      chapter: 'Chủ đề mới',
+      textbookSeries: 'Kết nối tri thức',
+      chapter: 'Chương mới',
       lesson: 'Bài mới',
       topic: 'Tổng hợp',
-      level: 'TH',
-      prompt: 'Nhập nội dung câu hỏi mới (hỗ trợ công thức $...$)...',
-      options: [
-        { id: 'o1', label: 'A', content: 'Đáp án đúng', isCorrect: true },
-        { id: 'o2', label: 'B', content: 'Phương án nhiễu 1', isCorrect: false },
-        { id: 'o3', label: 'C', content: 'Phương án nhiễu 2', isCorrect: false },
-        { id: 'o4', label: 'D', content: 'Phương án nhiễu 3', isCorrect: false },
-      ],
-      solution: 'Lời giải chi tiết.',
+      level: filterLevel === 'all' ? 'TH' : filterLevel,
+      prompt: '',
+      options:
+        filterKind === 'short_answer' || filterKind === 'essay'
+          ? []
+          : [
+              { id: `o1_${now}`, label: 'A', content: '', isCorrect: true },
+              { id: `o2_${now}`, label: 'B', content: '', isCorrect: false },
+              { id: `o3_${now}`, label: 'C', content: '', isCorrect: false },
+              { id: `o4_${now}`, label: 'D', content: '', isCorrect: false },
+            ],
+      shortAnswer: filterKind === 'short_answer' ? '' : undefined,
+      solution: '',
       points: 0.25,
       createdAt: now,
       updatedAt: now,
     };
-    await saveBankQuestion(item);
-    setBank((prev) => [item, ...prev]);
-    setSelectedIds((prev) => new Set(prev).add(item.id));
-    showToast('Đã thêm câu hỏi mới vào Ngân hàng.');
+    setEditingQuestion(blank);
+    setEditingIsNew(true);
+  };
+
+  const handleEditQuestion = (item: BankQuestionItem) => {
+    setEditingQuestion(structuredClone(item));
+    setEditingIsNew(false);
+  };
+
+  const handleSaveEditedQuestion = async (updated: BankQuestionItem) => {
+    await saveBankQuestion(updated);
+    setBank((prev) => {
+      const exists = prev.some((q) => q.id === updated.id);
+      if (exists) {
+        return prev.map((q) => (q.id === updated.id ? updated : q));
+      }
+      return [updated, ...prev];
+    });
+    if (editingIsNew) {
+      setSelectedIds((prev) => new Set(prev).add(updated.id));
+    }
+    setEditingQuestion(null);
+    setEditingIsNew(false);
+    showToast(
+      editingIsNew
+        ? 'Đã lưu câu hỏi mới vào Ngân hàng.'
+        : 'Đã cập nhật câu hỏi thành công (giữ nguyên các đề đã phát hành).'
+    );
+  };
+
+  const handleDuplicateQuestion = async (item: BankQuestionItem) => {
+    const now = Date.now();
+    const cloned: BankQuestionItem = {
+      ...structuredClone(item),
+      id: `bk_copy_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await saveBankQuestion(cloned);
+    setBank((prev) => {
+      const idx = prev.findIndex((q) => q.id === item.id);
+      if (idx === -1) return [cloned, ...prev];
+      const next = [...prev];
+      next.splice(idx + 1, 0, cloned);
+      return next;
+    });
+    setSelectedIds((prev) => new Set(prev).add(cloned.id));
+    showToast('Đã nhân bản câu hỏi thành bản sao mới.');
   };
 
   const handleDeleteQuestion = async (id: string) => {
@@ -221,6 +318,10 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       next.delete(id);
       return next;
     });
+    if (editingQuestion?.id === id) {
+      setEditingQuestion(null);
+    }
+    showToast('Đã xóa câu hỏi khỏi Ngân hàng.');
   };
 
   const handleImportRawText = async () => {
@@ -339,9 +440,12 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[15px] font-semibold transition ${
-                subTab === tab.id ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              onClick={() => {
+                setSubTab(tab.id);
+                if (tab.id !== 'bank') setEditingQuestion(null);
+              }}
+              className={`whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[15px] font-semibold transition cursor-pointer ${
+                subTab === tab.id ? 'bg-white text-[#0B4F8A] shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               {tab.label}
@@ -355,201 +459,373 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             type="button"
             disabled={selectedQuestions.length === 0}
             onClick={() => onSendToPresentation(activeVariant?.questions || selectedQuestions, examTitle)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[14px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[15px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40 cursor-pointer"
           >
-            <Presentation className="h-4 w-4" /> Trình chiếu
+            <Presentation className="h-[18px] w-[18px]" /> Trình chiếu
           </button>
           <button
             type="button"
             disabled={selectedQuestions.length === 0}
             onClick={() => onSendToArena(activeVariant?.questions || selectedQuestions, examTitle)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[14px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[15px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40 cursor-pointer"
           >
-            <Gamepad2 className="h-4 w-4" /> Game Arena
+            <Gamepad2 className="h-[18px] w-[18px]" /> Đấu trường
           </button>
           <button
             type="button"
             disabled={selectedQuestions.length === 0}
             onClick={() => onSendToOnlineExam(activeVariant?.questions || selectedQuestions, examTitle)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[14px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[15px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40 cursor-pointer"
           >
-            <Radio className="h-4 w-4" /> Phòng thi
+            <Radio className="h-[18px] w-[18px]" /> Phòng thi
           </button>
           <button
             type="button"
             disabled={selectedQuestions.length === 0}
             onClick={() => onSendToScorm(activeVariant?.questions || selectedQuestions, examTitle)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[14px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[15px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-40 cursor-pointer"
           >
-            <FileArchive className="h-4 w-4" /> Xuất SCORM
+            <FileArchive className="h-[18px] w-[18px]" /> SCORM
           </button>
         </div>
       </div>
 
       {notice && (
-        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-[15px] font-medium text-emerald-800">
+        <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[15px] font-medium text-emerald-800">
           {notice}
         </div>
       )}
 
-      {/* TAB 1: QUESTION BANK */}
+      {/* TAB 1: QUESTION BANK (OR INLINE QUESTION EDITOR) */}
       {subTab === 'bank' && (
         <div className="flex-1 overflow-auto p-4 space-y-4">
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
-            <input
-              type="text"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Tìm nội dung câu hỏi, chương, chuyên đề..."
-              className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-[15px]"
+          {editingQuestion ? (
+            <QuestionEditorPanel
+              question={editingQuestion}
+              isNew={editingIsNew}
+              onSave={handleSaveEditedQuestion}
+              onCancel={() => {
+                setEditingQuestion(null);
+                setEditingIsNew(false);
+              }}
             />
-            <select value={filterSubject} onChange={(e) => setFilterSubject(e.target.value as typeof filterSubject)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <option value="all">Mọi môn</option>
-              <option value="math">Toán học</option>
-              <option value="physics">Vật lí</option>
-              <option value="chemistry">Hóa học</option>
-            </select>
-            <select value={filterGrade} onChange={(e) => setFilterGrade(e.target.value as typeof filterGrade)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <option value="all">Mọi khối</option>
-              <option value="10">Lớp 10</option>
-              <option value="11">Lớp 11</option>
-              <option value="12">Lớp 12</option>
-            </select>
-            <select value={filterLevel} onChange={(e) => setFilterLevel(e.target.value as typeof filterLevel)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <option value="all">Mọi mức độ</option>
-              <option value="NB">Nhận biết</option>
-              <option value="TH">Thông hiểu</option>
-              <option value="VD">Vận dụng</option>
-              <option value="VDC">Vận dụng cao</option>
-            </select>
-            <select value={filterKind} onChange={(e) => setFilterKind(e.target.value as typeof filterKind)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5">
-              <option value="all">Mọi dạng câu</option>
-              <option value="mcq">Trắc nghiệm A-D</option>
-              <option value="true_false">Đúng / Sai</option>
-              <option value="short_answer">Trả lời ngắn</option>
-              <option value="essay">Tự luận</option>
-            </select>
-
-            <input
-              ref={fileImportRef}
-              type="file"
-              accept=".docx,.tex,.txt"
-              onChange={handleFileImport}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileImportRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Upload className="h-4 w-4" /> Nhập Word / .tex
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowImportBox((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 font-medium text-blue-700 hover:bg-blue-100"
-            >
-              Dán nhanh câu hỏi
-            </button>
-            <button
-              type="button"
-              onClick={handleAddBlankQuestion}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 font-semibold text-white hover:bg-blue-700"
-            >
-              <Plus className="h-4 w-4" /> Thêm câu
-            </button>
-          </div>
-
-          {showImportBox && (
-            <div className="rounded-xl border border-blue-200 bg-white p-4 space-y-2.5">
-              <div className="font-bold text-slate-800">
-                Dán câu hỏi từ Word, clipboard hoặc mã LaTeX <code>ex_test</code>
-              </div>
-              <textarea
-                value={importText}
-                onChange={(e) => setImportText(e.target.value)}
-                rows={6}
-                placeholder={'Câu 1. Tính đạo hàm của hàm số $y = x^3 - 3x$.\nA. $3x^2 - 3$\nB. $3x^2 + 3$\nC. $x^2 - 3$\nD. $3x - 3$\nĐáp án: A'}
-                className="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-[14px]"
-              />
-              <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowImportBox(false)} className="rounded-lg border border-slate-300 px-3 py-1.5">
-                  Đóng
-                </button>
-                <button type="button" onClick={handleImportRawText} className="rounded-lg bg-blue-600 px-4 py-1.5 font-semibold text-white hover:bg-blue-700">
-                  Trích xuất vào Ngân hàng
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Question Cards */}
-          <div className="space-y-2.5">
-            {filteredBank.map((item, idx) => {
-              const checked = selectedIds.has(item.id);
-              return (
-                <div
-                  key={item.id}
-                  className={`rounded-xl border bg-white p-3.5 transition ${
-                    checked ? 'border-blue-400 bg-blue-50/20' : 'border-slate-200'
-                  }`}
+          ) : (
+            <>
+              {/* Filter & Import Toolbar */}
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
+                <input
+                  type="text"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Tìm nội dung câu hỏi, chương, chuyên đề..."
+                  className="min-w-[220px] flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-[15px]"
+                />
+                <select
+                  value={filterSubject}
+                  onChange={(e) => setFilterSubject(e.target.value as typeof filterSubject)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[15px]"
                 >
-                  <div className="flex items-start gap-3">
+                  <option value="all">Mọi môn</option>
+                  <option value="math">Toán học</option>
+                  <option value="physics">Vật lí</option>
+                  <option value="chemistry">Hóa học</option>
+                </select>
+                <select
+                  value={filterGrade}
+                  onChange={(e) => setFilterGrade(e.target.value as typeof filterGrade)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[15px]"
+                >
+                  <option value="all">Mọi khối</option>
+                  <option value="10">Lớp 10</option>
+                  <option value="11">Lớp 11</option>
+                  <option value="12">Lớp 12</option>
+                </select>
+                <select
+                  value={filterLevel}
+                  onChange={(e) => setFilterLevel(e.target.value as typeof filterLevel)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[15px]"
+                >
+                  <option value="all">Mọi mức độ</option>
+                  <option value="NB">Nhận biết</option>
+                  <option value="TH">Thông hiểu</option>
+                  <option value="VD">Vận dụng</option>
+                  <option value="VDC">Vận dụng cao</option>
+                </select>
+                <select
+                  value={filterKind}
+                  onChange={(e) => setFilterKind(e.target.value as typeof filterKind)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[15px]"
+                >
+                  <option value="all">Mọi dạng câu</option>
+                  <option value="mcq">Trắc nghiệm A-D</option>
+                  <option value="true_false">Đúng / Sai</option>
+                  <option value="short_answer">Trả lời ngắn</option>
+                  <option value="essay">Tự luận</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-[15px] font-medium text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    <RotateCcw className="h-4 w-4" /> Xóa bộ lọc
+                  </button>
+                )}
+
+                <input
+                  ref={fileImportRef}
+                  type="file"
+                  accept=".docx,.tex,.txt"
+                  onChange={handleFileImport}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileImportRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[15px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Upload className="h-[18px] w-[18px]" /> Nhập Word / .tex
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowImportBox((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-[15px] font-medium text-[#0B4F8A] hover:bg-blue-100 cursor-pointer"
+                >
+                  Dán nhanh câu hỏi
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStartNewQuestion}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-3.5 py-1.5 text-[15px] font-semibold text-white hover:bg-[#093F6F] cursor-pointer"
+                >
+                  <Plus className="h-[18px] w-[18px]" /> Thêm câu
+                </button>
+              </div>
+
+              {showImportBox && (
+                <div className="rounded-xl border border-blue-200 bg-white p-4 space-y-2.5">
+                  <div className="font-bold text-slate-800">
+                    Dán câu hỏi từ Word, clipboard hoặc mã LaTeX <code>ex_test</code>
+                  </div>
+                  <textarea
+                    value={importText}
+                    onChange={(e) => setImportText(e.target.value)}
+                    rows={6}
+                    placeholder={'Câu 1. Tính đạo hàm của hàm số $y = x^3 - 3x$.\nA. $3x^2 - 3$\nB. $3x^2 + 3$\nC. $x^2 - 3$\nD. $3x - 3$\nĐáp án: A'}
+                    className="w-full rounded-lg border border-slate-300 p-2.5 font-mono text-[14.5px]"
+                  />
+                  <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => toggleSelect(item.id)}
-                      className="mt-1 text-blue-600"
-                      title="Chọn câu này vào đề"
+                      onClick={() => setShowImportBox(false)}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-[15px] cursor-pointer"
                     >
-                      {checked ? <CheckSquare className="h-5 w-5" /> : <Square className="h-5 w-5 text-slate-400" />}
+                      Đóng
                     </button>
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[14px]">
-                        <div className="flex flex-wrap items-center gap-2 font-semibold text-slate-700">
-                          <span className="text-blue-700">#{idx + 1}</span>
-                          <span>{item.subject === 'math' ? 'Toán' : item.subject === 'physics' ? 'Vật lí' : 'Hóa học'} {item.grade || '12'}</span>
-                          <span>·</span>
-                          <span>{QUESTION_KIND_LABELS[item.kind]}</span>
-                          <span>·</span>
-                          <span className="text-indigo-700">{COGNITIVE_LEVEL_LABELS[(item.level as CognitiveLevel) || 'TH']}</span>
-                          <span>·</span>
-                          <span className="text-slate-500">{item.chapter}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteQuestion(item.id)}
-                          className="text-slate-400 hover:text-red-600"
-                          title="Xóa khỏi ngân hàng"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                      <p className="text-[15px] text-slate-900">{item.prompt}</p>
-                      {item.options.length > 0 && (
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-[14px]">
-                          {item.options.map((o) => (
-                            <div
-                              key={o.id}
-                              className={`rounded-lg px-2.5 py-1 ${
-                                o.isCorrect ? 'bg-emerald-50 font-semibold text-emerald-900' : 'bg-slate-50 text-slate-700'
-                              }`}
-                            >
-                              {o.label}. {o.content} {o.isCorrect ? '(Đúng)' : ''}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {item.shortAnswer && (
-                        <div className="text-[14px] font-semibold text-emerald-800">
-                          Đáp số chuẩn: {item.shortAnswer}
-                        </div>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleImportRawText}
+                      className="rounded-lg bg-[#0B4F8A] px-4 py-1.5 text-[15px] font-semibold text-white hover:bg-[#093F6F] cursor-pointer"
+                    >
+                      Trích xuất vào Ngân hàng
+                    </button>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+              )}
+
+              {/* Question Cards with MathJax Vector Rendering & Inline Edit / Duplicate / Delete */}
+              {filteredBank.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-2">
+                  <div className="text-[16px] font-semibold text-slate-700">
+                    Không có câu hỏi nào khớp với bộ lọc hiện tại.
+                  </div>
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-[15px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-4 w-4" /> Xóa bộ lọc
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredBank.map((item, idx) => {
+                    const checked = selectedIds.has(item.id);
+                    const singleColumn = shouldUseSingleColumnOptions(item.options);
+                    const solutionOpen = expandedSolutions.has(item.id);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-xl border bg-white p-4 transition ${
+                          checked ? 'border-blue-400 bg-blue-50/15' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleSelect(item.id)}
+                            className="mt-1 text-[#0B4F8A] cursor-pointer shrink-0"
+                            title="Chọn câu này vào đề"
+                            aria-label="Chọn câu này vào đề"
+                          >
+                            {checked ? (
+                              <CheckSquare className="h-5 w-5" />
+                            ) : (
+                              <Square className="h-5 w-5 text-slate-400" />
+                            )}
+                          </button>
+
+                          <div className="min-w-0 flex-1 space-y-2.5">
+                            {/* Header Row: Metadata + Sửa / Nhân bản / Xóa */}
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-slate-700">
+                                <span className="text-[#0B4F8A]">#{idx + 1}</span>
+                                <span>
+                                  {item.subject === 'math'
+                                    ? 'Toán'
+                                    : item.subject === 'physics'
+                                    ? 'Vật lí'
+                                    : 'Hóa học'}{' '}
+                                  {item.grade || '12'}
+                                </span>
+                                <span className="text-slate-300">·</span>
+                                <span>{QUESTION_KIND_LABELS[item.kind]}</span>
+                                <span className="text-slate-300">·</span>
+                                <span className="text-indigo-700">
+                                  {COGNITIVE_LEVEL_LABELS[(item.level as CognitiveLevel) || 'TH']}
+                                </span>
+                                {item.chapter && (
+                                  <>
+                                    <span className="text-slate-300">·</span>
+                                    <span className="font-medium text-slate-600">{item.chapter}</span>
+                                  </>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditQuestion(item)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[14.5px] font-semibold text-[#0B4F8A] hover:bg-blue-100 cursor-pointer"
+                                  title="Chỉnh sửa câu hỏi"
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                  <span>Sửa</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDuplicateQuestion(item)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[14.5px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  title="Nhân bản câu hỏi"
+                                >
+                                  <Copy className="h-4 w-4" />
+                                  <span>Nhân bản</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteQuestion(item.id)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[14.5px] font-medium text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 cursor-pointer"
+                                  title="Xóa khỏi ngân hàng"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                  <span>Xóa</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Question Prompt (Rendered with MathJax Vector SVG) */}
+                            <div className="text-[15.5px] text-slate-900">
+                              <MathContent content={item.prompt} tikzCode={item.tikzCode} />
+                            </div>
+
+                            {/* Optional Attached Image */}
+                            {item.imageDataUrl && (
+                              <div className="flex justify-start pt-1">
+                                <img
+                                  src={item.imageDataUrl}
+                                  alt="Hình minh họa câu hỏi"
+                                  className="max-h-56 max-w-full rounded-lg border border-slate-200 object-contain"
+                                />
+                              </div>
+                            )}
+
+                            {/* Options with Adaptive 1 or 2 Column Grid & Highlighted Correct Answer */}
+                            {item.options.length > 0 && (
+                              <div
+                                className={`grid gap-2 text-[15px] ${
+                                  singleColumn ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+                                }`}
+                              >
+                                {item.options.map((o) => (
+                                  <div
+                                    key={o.id}
+                                    className={`flex items-start gap-2 rounded-lg border px-3 py-2 ${
+                                      o.isCorrect
+                                        ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-semibold'
+                                        : 'border-slate-200 bg-slate-50 text-slate-800'
+                                    }`}
+                                  >
+                                    <span className="font-bold shrink-0">{o.label}.</span>
+                                    <div className="min-w-0 flex-1">
+                                      <MathContent inline content={o.content} />
+                                    </div>
+                                    {o.isCorrect && (
+                                      <span className="inline-flex items-center gap-1 text-[14px] font-semibold text-emerald-700 shrink-0">
+                                        <CheckCircle2 className="h-4 w-4" />
+                                        <span>Đúng</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Short Answer Key */}
+                            {item.shortAnswer && (
+                              <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[15px] font-semibold text-emerald-900">
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                                <span>Đáp số chuẩn:</span>
+                                <MathContent inline content={item.shortAnswer} />
+                              </div>
+                            )}
+
+                            {/* Collapsible Solution Preview */}
+                            {item.solution && (
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSolution(item.id)}
+                                  className="inline-flex items-center gap-1 text-[14.5px] font-semibold text-[#0B4F8A] hover:underline cursor-pointer"
+                                >
+                                  {solutionOpen ? (
+                                    <>
+                                      <ChevronUp className="h-4 w-4" /> Ẩn lời giải
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ChevronDown className="h-4 w-4" /> Xem lời giải
+                                    </>
+                                  )}
+                                </button>
+                                {solutionOpen && (
+                                  <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[15px] text-slate-800">
+                                    <MathContent content={item.solution} />
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
 
@@ -562,7 +838,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                 <h3 className="text-[17px] font-bold text-slate-900">
                   Ma trận & Bảng đặc tả đề kiểm tra (GDPT 2018)
                 </h3>
-                <p className="text-[14px] text-slate-600">
+                <p className="text-[15px] text-slate-600">
                   Khai báo số câu theo mức độ nhận thức (NB, TH, VD, VDC), hệ thống tự động rút câu hỏi phù hợp từ Ngân hàng.
                 </p>
               </div>
@@ -585,14 +861,14 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                       },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[15px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   <Plus className="h-4 w-4" /> Thêm dòng ma trận
                 </button>
                 <button
                   type="button"
                   onClick={handleBuildFromMatrix}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-4 py-1.5 text-[15px] font-semibold text-white hover:bg-[#093F6F] cursor-pointer"
                 >
                   <Table2 className="h-4 w-4" /> Sinh đề từ Ma trận
                 </button>
@@ -600,7 +876,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-[14px]">
+              <table className="w-full border-collapse text-[15px]">
                 <thead>
                   <tr className="bg-slate-100 text-left text-slate-700">
                     <th className="border border-slate-200 p-2">Chủ đề / Chương</th>
@@ -609,7 +885,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                     <th className="border border-slate-200 p-2 w-16 text-center">TH</th>
                     <th className="border border-slate-200 p-2 w-16 text-center">VD</th>
                     <th className="border border-slate-200 p-2 w-16 text-center">VDC</th>
-                    <th className="border border-slate-200 p-2 w-20 text-center">Điểm/câu</th>
+                    <th className="border border-slate-200 p-2 w-24 text-center">Điểm/câu</th>
                     <th className="border border-slate-200 p-2">Yêu cầu cần đạt (Đặc tả)</th>
                     <th className="border border-slate-200 p-2 w-12" />
                   </tr>
@@ -689,7 +965,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => setMatrixRows((rs) => rs.filter((_, i) => i !== idx))}
-                          className="text-slate-400 hover:text-red-600"
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -710,7 +986,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             <h3 className="text-[17px] font-bold text-slate-900">
               Trộn đề cố định hạt giống (Seed) theo Mã đề hoặc Số báo danh (SBD)
             </h3>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-[14.5px]">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-[15px]">
               <div>
                 <label className="block font-semibold text-slate-700">Tên kỳ kiểm tra / bộ đề</label>
                 <input
@@ -742,7 +1018,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <div className="flex flex-wrap items-center gap-4 text-[14.5px]">
+              <div className="flex flex-wrap items-center gap-4 text-[15px]">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -765,7 +1041,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={handleMixExams}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B4F8A] px-4 py-2 text-[15px] font-semibold text-white hover:bg-[#093F6F] cursor-pointer"
               >
                 <Shuffle className="h-4 w-4" /> Trộn đề ngay ({selectedQuestions.length} câu)
               </button>
@@ -774,7 +1050,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
 
           {mixedVariants.length > 0 && (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {/* Left: Individual Exam Code Preview & Export */}
+              {/* Left: Individual Exam Code Preview (with rendered MathContent) & Export */}
               <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-1.5">
@@ -783,9 +1059,9 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                         key={v.examCode}
                         type="button"
                         onClick={() => setActiveVariantIdx(i)}
-                        className={`rounded-lg border px-3 py-1 text-[14px] font-bold ${
+                        className={`rounded-lg border px-3 py-1 text-[15px] font-bold cursor-pointer ${
                           i === activeVariantIdx
-                            ? 'border-blue-600 bg-blue-600 text-white'
+                            ? 'border-[#0B4F8A] bg-[#0B4F8A] text-white'
                             : 'border-slate-200 bg-slate-50 text-slate-700'
                         }`}
                       >
@@ -798,14 +1074,14 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenLatexInStudio(activeVariant.latexSource, `${examTitle} - Mã ${activeVariant.examCode}`)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-300 px-2.5 py-1 text-[14px] font-semibold text-blue-700 hover:bg-blue-100"
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-300 px-2.5 py-1 text-[14.5px] font-semibold text-[#0B4F8A] hover:bg-blue-100 cursor-pointer"
                       >
                         <Code2 className="h-4 w-4" /> Biên dịch PDF
                       </button>
                       <button
                         type="button"
                         onClick={() => handleExportVariantDocx(activeVariant)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[14px] font-medium text-slate-700 hover:bg-slate-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[14.5px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
                         <Download className="h-4 w-4" /> Word (.docx)
                       </button>
@@ -814,17 +1090,37 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                 </div>
 
                 {activeVariant && (
-                  <div className="max-h-[420px] space-y-2.5 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 text-[14.5px]">
+                  <div className="max-h-[460px] space-y-2.5 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 text-[15px]">
                     {activeVariant.questions.map((q, idx) => (
-                      <div key={`${activeVariant.examCode}_${idx}`} className="rounded-lg bg-white p-2.5 border border-slate-200">
-                        <div className="font-bold text-slate-900">Câu {idx + 1}. {q.prompt}</div>
+                      <div key={`${activeVariant.examCode}_${idx}`} className="rounded-lg bg-white p-3 border border-slate-200 space-y-2">
+                        <div className="font-semibold text-slate-900">
+                          <span className="font-bold text-[#0B4F8A]">Câu {idx + 1}. </span>
+                          <MathContent inline content={q.prompt} />
+                        </div>
                         {q.options.length > 0 && (
-                          <div className="mt-1 grid grid-cols-1 gap-1 sm:grid-cols-2 text-[14px]">
+                          <div
+                            className={`grid gap-1.5 text-[15px] ${
+                              shouldUseSingleColumnOptions(q.options)
+                                ? 'grid-cols-1'
+                                : 'grid-cols-1 sm:grid-cols-2'
+                            }`}
+                          >
                             {q.options.map((o) => (
-                              <div key={o.id} className={o.isCorrect ? 'font-semibold text-emerald-700' : 'text-slate-700'}>
-                                {o.label}. {o.content}
+                              <div
+                                key={o.id}
+                                className={`rounded-md px-2 py-1 ${
+                                  o.isCorrect ? 'bg-emerald-50 font-semibold text-emerald-800' : 'text-slate-700'
+                                }`}
+                              >
+                                <span className="font-bold">{o.label}. </span>
+                                <MathContent inline content={o.content} />
                               </div>
                             ))}
+                          </div>
+                        )}
+                        {q.shortAnswer && (
+                          <div className="text-[14.5px] font-semibold text-emerald-800">
+                            Đáp số: <MathContent inline content={q.shortAnswer} />
                           </div>
                         )}
                       </div>
@@ -840,13 +1136,13 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                   <button
                     type="button"
                     onClick={handleDownloadAnswerCsv}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1 text-[14px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1 text-[14.5px] font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
                   >
                     <Download className="h-4 w-4" /> Xuất bảng đáp án (.csv)
                   </button>
                 </div>
-                <div className="max-h-[420px] overflow-auto">
-                  <table className="w-full border-collapse text-[14px]">
+                <div className="max-h-[460px] overflow-auto">
+                  <table className="w-full border-collapse text-[14.5px]">
                     <thead>
                       <tr className="bg-slate-100">
                         {masterAnswerTable.headers.map((h) => (
@@ -863,7 +1159,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                             <td
                               key={cIdx}
                               className={`border border-slate-200 px-2.5 py-1.5 ${
-                                cIdx === 0 ? 'font-semibold text-slate-700' : 'font-mono font-bold text-blue-700'
+                                cIdx === 0 ? 'font-semibold text-slate-700' : 'font-mono font-bold text-[#0B4F8A]'
                               }`}
                             >
                               {cell}

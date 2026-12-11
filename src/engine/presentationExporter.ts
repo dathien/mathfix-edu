@@ -1,5 +1,5 @@
 import type { StudioQuestionItem } from './exTestParser';
-import { renderLatexToSvg } from './mathjaxRenderer';
+import { renderMathContentToHtml } from './mathContentEngine';
 import { renderTikzSnippetToSvg } from './latexWasmCompiler';
 import { sanitizeSvgMarkup } from './svgSanitizer';
 
@@ -177,40 +177,11 @@ export function escapeHtmlText(str: string): string {
 }
 
 /**
- * Renders text with inline `$...$` and display `$$...$$` formulas into safe HTML containing inline MathJax SVGs.
+ * Renders text containing LaTeX math ($...$, $$...$$, \(...\), \[...\], environments, \ce{...})
+ * into safe HTML containing inline MathJax vector SVGs via the unified MathContent engine.
  */
 export function renderRichMathHtml(raw: string): string {
-  if (!raw) return '';
-  let text = raw.replace(/\r\n/g, '\n');
-  const tokens: string[] = [];
-
-  // Replace display math $$...$$
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, mathExpr: string) => {
-    const idx = tokens.length;
-    try {
-      const svg = renderLatexToSvg(mathExpr.trim(), true);
-      tokens.push(`<div class="mf-math-display">${svg}</div>`);
-    } catch {
-      tokens.push(`<code>${escapeHtmlText(mathExpr)}</code>`);
-    }
-    return `@@MATH_${idx}@@`;
-  });
-
-  // Replace inline math $...$
-  text = text.replace(/\$([^$\n]+?)\$/g, (_, mathExpr: string) => {
-    const idx = tokens.length;
-    try {
-      const svg = renderLatexToSvg(mathExpr.trim(), false);
-      tokens.push(`<span class="mf-math-inline">${svg}</span>`);
-    } catch {
-      tokens.push(`<code>${escapeHtmlText(mathExpr)}</code>`);
-    }
-    return `@@MATH_${idx}@@`;
-  });
-
-  let escaped = escapeHtmlText(text).replace(/\n/g, '<br/>');
-  escaped = escaped.replace(/@@MATH_(\d+)@@/g, (_, idxStr: string) => tokens[Number(idxStr)] || '');
-  return escaped;
+  return renderMathContentToHtml(raw);
 }
 
 /**
@@ -260,8 +231,10 @@ export function exportStandaloneOfflinePresentationHtml(
   .opt.correct { border-color: #22c55e; background: rgba(34,197,94,0.18); font-weight: 700; }
   .solution { margin-top: 18px; padding: 16px 20px; border-radius: 12px; border-left: 5px solid ${theme.accent}; background: ${theme.bg}; font-size: 19px; line-height: 1.55; }
   .figure { margin-top: 14px; text-align: center; background: #fff; padding: 10px; border-radius: 10px; }
-  .mf-math-inline svg { height: 1.25em; vertical-align: middle; }
-  .mf-math-display { margin: 10px 0; text-align: center; }
+  .mf-math-inline { display: inline; vertical-align: baseline; color: inherit; }
+  .mf-math-inline svg { display: inline-block; max-width: 100%; height: auto; color: inherit; }
+  .mf-math-display { margin: 10px 0; text-align: center; overflow-x: auto; color: inherit; }
+  .mf-math-display svg { display: inline-block; max-width: 100%; height: auto; color: inherit; }
   #drawCanvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 20; }
   #drawCanvas.active { pointer-events: auto; cursor: crosshair; }
   #laser { position: fixed; width: 16px; height: 16px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 14px 6px rgba(239,68,68,0.65); pointer-events: none; display: none; z-index: 50; transform: translate(-50%,-50%); }

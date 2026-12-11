@@ -3,6 +3,7 @@ import {
   Code2,
   Copy,
   Download,
+  Eye,
   FileText,
   FolderPlus,
   Search,
@@ -22,6 +23,7 @@ import {
 } from '../../data/documentTemplatesData';
 import { processDocumentText } from '../../engine/parser';
 import { exportDocxFile } from '../../engine/docxExporter';
+import { MathContent } from './MathContent';
 
 export interface TemplateGalleryWorkspaceProps {
   onOpenInLatexStudio: (latexSource: string, title: string) => void;
@@ -51,6 +53,7 @@ export const TemplateGalleryWorkspace: React.FC<TemplateGalleryWorkspaceProps> =
   const [selectedId, setSelectedId] = useState<string>(BUILT_IN_DOCUMENT_TEMPLATES[0].id);
   const [meta, setMeta] = useState<DocumentTemplateMeta>(DEFAULT_TEMPLATE_META);
   const [customLatexOverride, setCustomLatexOverride] = useState<string | null>(null);
+  const [previewTab, setPreviewTab] = useState<'rendered' | 'latex'>('rendered');
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -365,10 +368,33 @@ export const TemplateGalleryWorkspace: React.FC<TemplateGalleryWorkspaceProps> =
             </div>
           </div>
 
-          {/* Editable LaTeX Source Preview */}
-          <div className="flex-1 rounded-xl border border-slate-200 bg-white p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-800">Chỉnh sửa trực tiếp mã nguồn mẫu trước khi dùng</span>
+          {/* Rendered Math Preview / Editable LaTeX Source */}
+          <div className="flex-1 rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[14.5px]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('rendered')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold cursor-pointer ${
+                    previewTab === 'rendered'
+                      ? 'bg-white text-[#0B4F8A] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Eye className="h-4 w-4" /> Xem trước công thức
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewTab('latex')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-semibold cursor-pointer ${
+                    previewTab === 'latex'
+                      ? 'bg-white text-[#0B4F8A] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Code2 className="h-4 w-4" /> Chỉnh sửa mã LaTeX
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={async () => {
@@ -379,17 +405,24 @@ export const TemplateGalleryWorkspace: React.FC<TemplateGalleryWorkspaceProps> =
                     showToast('Hãy sao chép trực tiếp từ ô mã.');
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[14px] font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[14.5px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
-                <Copy className="h-4 w-4" /> Sao chép mã
+                <Copy className="h-4 w-4" /> Sao chép mã LaTeX
               </button>
             </div>
-            <textarea
-              value={activeLatex}
-              onChange={(e) => setCustomLatexOverride(e.target.value)}
-              rows={18}
-              className="w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-[14px] leading-relaxed text-emerald-300"
-            />
+
+            {previewTab === 'rendered' ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 text-[15.5px] text-slate-900 leading-relaxed">
+                <MathContent content={rendered.plain} />
+              </div>
+            ) : (
+              <textarea
+                value={activeLatex}
+                onChange={(e) => setCustomLatexOverride(e.target.value)}
+                rows={18}
+                className="w-full rounded-lg border border-slate-300 bg-slate-950 p-3 font-mono text-[14px] leading-relaxed text-emerald-300"
+              />
+            )}
           </div>
         </div>
       </div>

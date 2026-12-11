@@ -33,6 +33,8 @@ export interface StudioQuestionItem {
   tikzCode?: string;
   /** Optional embedded figure asset ID from MathFix Drawing Studio */
   figureId?: string;
+  /** Optional embedded image (PNG/JPEG/WebP/SVG Data URL) attached directly to the question */
+  imageDataUrl?: string;
   /** Optional raw LaTeX table inside question */
   tableLatex?: string;
   /** Sub-questions for cluster (câu hỏi chùm) */

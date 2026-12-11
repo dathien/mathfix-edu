@@ -68,6 +68,40 @@
   overflow: visible;
 }
 
+/* Unified MathContent Vector Formula Styles (Bank, Editor, Slides, Arena, Exam, SCORM) */
+.mf-math-inline {
+  display: inline;
+  vertical-align: baseline;
+  font-size: 1.04em;
+  color: inherit;
+}
+
+.mf-math-inline svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+  color: inherit;
+}
+
+.mf-math-display {
+  display: block;
+  width: 100%;
+  overflow-x: auto;
+  text-align: center;
+  font-size: 1.14em;
+  margin: 0.5rem 0;
+  color: inherit;
+}
+
+.mf-math-display svg {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  overflow: visible;
+  color: inherit;
+}
+
 /* Shared ResponsiveFormula Component — zero clipping, exact aspect ratio */
 .mathfix-responsive-block {
   position: relative;

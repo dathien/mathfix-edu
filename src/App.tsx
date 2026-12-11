@@ -14,6 +14,7 @@ import {
   GitCompare,
   LayoutTemplate,
   Maximize2,
+  Menu,
   Minimize2,
   Package,
   PenTool,
@@ -21,6 +22,7 @@ import {
   Radio,
   Shapes,
   WifiOff,
+  X,
   XCircle,
   ZoomIn,
   ZoomOut,
@@ -238,6 +240,7 @@ export default function App() {
   const [viewMode, setViewMode] = useState<StudioViewMode>(
     initialRoomCode ? 'exam_room' : 'workspace'
   );
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
   const [drawingMode, setDrawingMode] = useState<DrawingWorkspaceMode>('vector_2d');
   const [ribbonTab, setRibbonTab] = useState<RibbonTabId>('clipboard');
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
@@ -1698,11 +1701,26 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => {
+                setViewMode('guide');
+                setMobileNavOpen(false);
+              }}
+              className={`hidden lg:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[15px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                viewMode === 'guide'
+                  ? 'border-[#0B4F8A] bg-blue-50 text-[#0B4F8A] font-semibold'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <BookOpen className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+              <span>Hướng dẫn</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportWord}
               disabled={!processedDoc}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-3.5 py-1.5 text-[15px] font-semibold text-white hover:bg-[#093F6F] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FileDown className="h-4 w-4" aria-hidden="true" />
+              <FileDown className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
               <span>Xuất Word (.docx)</span>
             </button>
             <PWAInstallControl externalTriggerCount={pwaTriggerCount} />
@@ -1714,64 +1732,139 @@ export default function App() {
               aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
             >
               {isFullscreen ? (
-                <Minimize2 className="h-4 w-4" aria-hidden="true" />
+                <Minimize2 className="h-[18px] w-[18px]" aria-hidden="true" />
               ) : (
-                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                <Maximize2 className="h-[18px] w-[18px]" aria-hidden="true" />
               )}
             </button>
           </div>
         </div>
 
-        {/* Single-line Non-Wrapping Studio Module Navigation */}
-        <nav
-          aria-label="Không gian chức năng MathFix EDU Studio"
-          className="border-t border-slate-200 bg-slate-50/90"
-        >
-          <div className="mx-auto flex max-w-[1600px] items-center gap-1 overflow-x-auto px-4 sm:px-6">
-            {(
-              [
-                { id: 'workspace', label: 'Công thức & Word', icon: PenTool },
-                { id: 'latex', label: 'LaTeX Studio', icon: Code2 },
-                { id: 'drawing', label: 'Vẽ hình 2D/3D', icon: Shapes },
-                { id: 'templates', label: '88 Mẫu tài liệu', icon: LayoutTemplate },
-                { id: 'bank', label: 'Ngân hàng & Trộn đề', icon: Database },
-                { id: 'presentation', label: 'Trình chiếu 16:9', icon: Presentation },
-                { id: 'arena', label: 'Đấu trường', icon: Gamepad2 },
-                { id: 'exam_room', label: 'Phòng thi Online', icon: Radio },
-                { id: 'scorm', label: 'Xuất SCORM', icon: Package },
-                { id: 'guide', label: 'Hướng dẫn', icon: BookOpen },
-              ] as Array<{
-                id: StudioViewMode;
-                label: string;
-                icon: React.FC<{ className?: string }>;
-              }>
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = viewMode === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    if (tab.id === 'drawing' && viewMode !== 'drawing') {
-                      openDrawingMode('vector_2d');
-                    } else {
-                      setViewMode(tab.id);
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-[15px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'border-[#0B4F8A] text-[#0B4F8A] font-semibold bg-white'
-                      : 'border-transparent text-slate-700 hover:text-slate-950 hover:bg-white/60'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+        {/* Studio Module Navigation: Single-Row Non-Scrolling on Desktop, Collapsible Vertical Drawer on Narrow Screens */}
+        {(() => {
+          const studioNavItems: Array<{
+            id: StudioViewMode;
+            label: string;
+            icon: React.FC<{ className?: string }>;
+          }> = [
+            { id: 'workspace', label: 'Công thức', icon: PenTool },
+            { id: 'latex', label: 'LaTeX', icon: Code2 },
+            { id: 'drawing', label: 'Vẽ hình', icon: Shapes },
+            { id: 'templates', label: 'Kho mẫu', icon: LayoutTemplate },
+            { id: 'bank', label: 'Ngân hàng', icon: Database },
+            { id: 'presentation', label: 'Trình chiếu', icon: Presentation },
+            { id: 'arena', label: 'Đấu trường', icon: Gamepad2 },
+            { id: 'exam_room', label: 'Phòng thi', icon: Radio },
+            { id: 'scorm', label: 'SCORM', icon: Package },
+          ];
+          const mobileNavItems: Array<{
+            id: StudioViewMode;
+            label: string;
+            icon: React.FC<{ className?: string }>;
+          }> = [...studioNavItems, { id: 'guide', label: 'Hướng dẫn', icon: BookOpen }];
+          const currentTab =
+            mobileNavItems.find((t) => t.id === viewMode) || studioNavItems[0];
+          const CurrentIcon = currentTab.icon;
+
+          const selectTab = (tabId: StudioViewMode) => {
+            if (tabId === 'drawing' && viewMode !== 'drawing') {
+              openDrawingMode('vector_2d');
+            } else {
+              setViewMode(tabId);
+            }
+            setMobileNavOpen(false);
+          };
+
+          return (
+            <nav
+              aria-label="Không gian chức năng MathFix EDU Studio"
+              className="border-t border-slate-200 bg-slate-50/95"
+            >
+              {/* Desktop Single-Row Navigation (no horizontal scrollbar, no wrapping, no clipping) */}
+              <div className="mx-auto hidden max-w-[1600px] items-center justify-between gap-1 px-4 lg:flex lg:flex-nowrap xl:gap-1.5 xl:px-6">
+                {studioNavItems.map((tab) => {
+                  const Icon = tab.icon;
+                  const active = viewMode === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => selectTab(tab.id)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2.5 text-[15px] leading-snug border-b-[3px] transition-colors whitespace-nowrap shrink-0 cursor-pointer xl:px-3.5 ${
+                        active
+                          ? 'border-[#0B4F8A] bg-white font-bold text-[#0B4F8A]'
+                          : 'border-transparent font-medium text-slate-700 hover:bg-white/75 hover:text-slate-950'
+                      }`}
+                    >
+                      <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Narrow-Screen Collapsible Vertical Navigation */}
+              <div className="lg:hidden">
+                <div className="flex items-center justify-between px-4 py-2">
+                  <div className="flex items-center gap-2 text-[15px] font-bold text-[#0B4F8A]">
+                    <CurrentIcon className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+                    <span>{currentTab.label}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileNavOpen((open) => !open)}
+                    aria-expanded={mobileNavOpen}
+                    aria-controls="studio-mobile-nav"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[15px] font-semibold text-slate-800 hover:bg-slate-100 cursor-pointer"
+                  >
+                    {mobileNavOpen ? (
+                      <>
+                        <X className="h-[18px] w-[18px]" aria-hidden="true" />
+                        <span>Đóng menu</span>
+                      </>
+                    ) : (
+                      <>
+                        <Menu className="h-[18px] w-[18px]" aria-hidden="true" />
+                        <span>Danh mục</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {mobileNavOpen && (
+                  <div
+                    id="studio-mobile-nav"
+                    className="border-t border-slate-200 bg-white px-3 py-2 shadow-sm"
+                  >
+                    <div className="flex flex-col gap-1">
+                      {mobileNavItems.map((tab) => {
+                        const Icon = tab.icon;
+                        const active = viewMode === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => selectTab(tab.id)}
+                            aria-current={active ? 'page' : undefined}
+                            className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-[15px] transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-blue-50 font-bold text-[#0B4F8A] border-l-4 border-[#0B4F8A]'
+                                : 'font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950'
+                            }`}
+                          >
+                            <Icon className="h-[19px] w-[19px] shrink-0" aria-hidden="true" />
+                            <span>{tab.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </nav>
+          );
+        })()}
       </header>
 
       {/* TOAST FEEDBACK */}

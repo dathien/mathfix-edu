@@ -542,7 +542,7 @@ export const GameArenaWorkspace: React.FC<GameArenaWorkspaceProps> = ({
                 {/* Question Card */}
                 <div className="rounded-2xl border border-slate-800 bg-slate-900 p-6 space-y-5">
                   <div
-                    className="text-[22px] leading-relaxed text-white [&_.mf-math-inline_svg]:inline [&_.mf-math-inline_svg]:h-[1.3em] [&_.mf-math-inline_svg]:align-middle"
+                    className="text-[22px] leading-relaxed text-white"
                     dangerouslySetInnerHTML={{ __html: renderRichMathHtml(activeQuestion.prompt) }}
                   />
 
@@ -581,7 +581,6 @@ export const GameArenaWorkspace: React.FC<GameArenaWorkspaceProps> = ({
                           >
                             <span className="mr-2 font-extrabold text-amber-400">{opt.label}.</span>
                             <span
-                              className="[&_.mf-math-inline_svg]:inline [&_.mf-math-inline_svg]:h-[1.25em] [&_.mf-math-inline_svg]:align-middle"
                               dangerouslySetInnerHTML={{ __html: renderRichMathHtml(opt.content) }}
                             />
                           </button>
@@ -614,7 +613,7 @@ export const GameArenaWorkspace: React.FC<GameArenaWorkspaceProps> = ({
                       <strong>Gợi ý:</strong>{' '}
                       <span
                         dangerouslySetInnerHTML={{
-                          __html: renderRichMathHtml(activeQuestion.solution.slice(0, 140)),
+                          __html: renderRichMathHtml(activeQuestion.solution),
                         }}
                       />
                     </div>

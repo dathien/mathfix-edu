@@ -5,7 +5,14 @@ import {
   parseExTestDocument,
   StudioQuestionItem,
 } from './exTestParser';
-import { renderLatexToSvg } from './mathjaxRenderer';
+import {
+  renderFormulaTokenToSvg,
+  tokenizeMathContent,
+} from './mathContentEngine';
+import {
+  measureMathSvgMetrics,
+  rasterizeMathSvgToImage,
+} from './mathSvgMetrics';
 import { svgMarkupToPngDataUrl } from './svgSanitizer';
 
 /**
@@ -93,6 +100,10 @@ export interface LatexCompileOptions {
   includeSolutions?: boolean;
   /** Optional embedded figure SVGs keyed by figureId or filename */
   figuresByName?: Record<string, string>;
+  /** Page margin in millimeters (default 20mm on A4) */
+  marginMm?: number;
+  /** Body font size in points (default 12pt) */
+  bodyFontSizePt?: number;
 }
 
 export interface LatexCompileResult {
@@ -496,46 +507,18 @@ export function renderTikzSnippetToSvg(tikzCode: string): string {
 // ============================================================================
 function stripBasicLatexToReadable(text: string): string {
   return text
+    .replace(/\\\$/g, '$')
     .replace(/\\textbf\{([^}]*)\}/g, '$1')
     .replace(/\\textit\{([^}]*)\}/g, '$1')
     .replace(/\\emph\{([^}]*)\}/g, '$1')
     .replace(/\\underline\{([^}]*)\}/g, '$1')
     .replace(/\\text\{([^}]*)\}/g, '$1')
     .replace(/\\mathrm\{([^}]*)\}/g, '$1')
-    .replace(/\\ce\{([^}]*)\}/g, '$1')
     .replace(/\\SI\{([^}]*)\}\{([^}]*)\}/g, '$1 $2')
     .replace(/\\\\/g, '\n')
     .replace(/\\quad|\\qquad/g, '  ')
     .replace(/\\,/g, ' ')
-    .replace(/~/g, ' ')
-    .trim();
-}
-
-function splitInlineMathRuns(text: string): Array<{ type: 'text' | 'math'; value: string; display?: boolean }> {
-  const runs: Array<{ type: 'text' | 'math'; value: string; display?: boolean }> = [];
-  const re = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) {
-      runs.push({ type: 'text', value: stripBasicLatexToReadable(text.slice(last, m.index)) });
-    }
-    const raw = m[0];
-    if (raw.startsWith('$$')) {
-      runs.push({ type: 'math', value: raw.slice(2, -2).trim(), display: true });
-    } else if (raw.startsWith('\\[')) {
-      runs.push({ type: 'math', value: raw.slice(2, -2).trim(), display: true });
-    } else if (raw.startsWith('\\(')) {
-      runs.push({ type: 'math', value: raw.slice(2, -2).trim(), display: false });
-    } else {
-      runs.push({ type: 'math', value: raw.slice(1, -1).trim(), display: false });
-    }
-    last = m.index + raw.length;
-  }
-  if (last < text.length) {
-    runs.push({ type: 'text', value: stripBasicLatexToReadable(text.slice(last)) });
-  }
-  return runs;
+    .replace(/~/g, ' ');
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement | null> {
@@ -552,9 +535,87 @@ function loadImageElement(src: string): Promise<HTMLImageElement | null> {
 }
 
 /**
- * Browser high-DPI Vietnamese + MathJax + TikZ A4 page compositor -> real `pdf-lib` binary PDF.
- * Produces crystal-clear Vietnamese Unicode diacritics, real rendered math equations, and vector diagrams
- * inside a genuine PDF 1.7 binary (`Uint8Array`) that renders identically in PDF.js and Adobe Acrobat.
+ * Pure deterministic selector for MCQ option grid columns based on real measured option widths:
+ * - 4 short options fit comfortably on 1 horizontal row (4 columns)
+ * - Medium options fit cleanly in 2 columns
+ * - Long options or options with display math / multiline matrices use 1 full-width column
+ */
+export function chooseMcqOptionColumns(
+  optionWidthsPx: number[],
+  hasComplexBlock: boolean,
+  contentWidthPx: number,
+  colGapPx = 16
+): 1 | 2 | 4 {
+  if (hasComplexBlock || optionWidthsPx.length === 0) return 1;
+  const maxOptW = Math.max(...optionWidthsPx);
+  const fourColW = (contentWidthPx - colGapPx * 3) / 4;
+  if (optionWidthsPx.length === 4 && maxOptW <= fourColW) {
+    return 4;
+  }
+  const twoColW = (contentWidthPx - colGapPx) / 2;
+  if (optionWidthsPx.length >= 2 && maxOptW <= twoColW) {
+    return 2;
+  }
+  return 1;
+}
+
+/**
+ * Parses a LaTeX tabular block (`\begin{tabular}...\end{tabular}`) into rows of cell strings.
+ */
+function parseSimpleTabularRows(tableLatex: string): string[][] {
+  const innerMatch = tableLatex.match(
+    /\\begin\{tabular\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}([\s\S]*?)\\end\{tabular\}/
+  );
+  const body = (innerMatch ? innerMatch[1] : tableLatex)
+    .replace(/\\hline|\\toprule|\\midrule|\\bottomrule|\\cline\{[^}]*\}/g, '')
+    .trim();
+  if (!body) return [];
+  return body
+    .split(/\\\\/)
+    .map((row) => row.trim())
+    .filter(Boolean)
+    .map((row) => row.split('&').map((cell) => cell.trim()));
+}
+
+interface PdfInlineAtom {
+  kind: 'text' | 'math' | 'space';
+  text?: string;
+  font?: string;
+  color?: string;
+  img?: HTMLImageElement | null;
+  width: number;
+  height: number;
+  ascent: number;
+  descent: number;
+  /** Prevent breaking line immediately after this atom (keeps A., B., Câu 1. attached to next token!) */
+  noBreakAfter?: boolean;
+}
+
+interface PdfVisualLine {
+  atoms: PdfInlineAtom[];
+  width: number;
+  ascent: number;
+  descent: number;
+}
+
+type PdfLayoutBlock =
+  | { kind: 'line'; line: PdfVisualLine }
+  | { kind: 'display_math'; img: HTMLImageElement; width: number; height: number }
+  | { kind: 'tikz'; img: HTMLImageElement; width: number; height: number };
+
+const BODY_FONT_FAMILY = '"Times New Roman", "Plus Jakarta Sans", Georgia, serif';
+const UI_HEADING_FONT_FAMILY = '"Plus Jakarta Sans", "Times New Roman", serif';
+
+/**
+ * Browser high-DPI A4 Vietnamese + MathJax + TikZ + Table compositor -> real `pdf-lib` binary PDF.
+ *
+ * Sizing guarantees:
+ * - A4 portrait (210x297mm = 794x1123px at 96dpi, rasterized at 2x DPI)
+ * - Body text 12pt (= 16px at 96dpi), Title 15pt (= 20px), default margins 20mm (= 76px)
+ * - MathJax inline formulas ($...$, \(...\)) measured from true `ex`/`em` physical attributes
+ *   with exact baseline alignment (never viewBox units, never stretched to full page width!)
+ * - Display math ($$...$$, \[...\]) centered at natural size, only scaled down if wider than contentW
+ * - Adaptive 4 / 2 / 1-column MCQ layout based on actual measured option widths
  */
 async function compileParsedToPdfBytesBrowser(
   parsed: ParsedExTestDocument,
@@ -562,173 +623,511 @@ async function compileParsedToPdfBytesBrowser(
   options: LatexCompileOptions
 ): Promise<{ pdfBytes: Uint8Array; pageCount: number }> {
   const isBeamer = parsed.documentClass === 'beamer';
-  // A4 portrait (794 x 1123 at 96dpi, rendered at 2x = 1588 x 2246) or Beamer 16:9 (1280 x 720)
   const pageW = isBeamer ? 960 : 794;
   const pageH = isBeamer ? 540 : 1123;
-  const scale = 2;
-  const marginX = isBeamer ? 54 : 58;
-  const marginTop = isBeamer ? 48 : 58;
-  const marginBottom = isBeamer ? 44 : 58;
+  const canvasScale = 2;
+
+  const clampedMarginMm = Math.max(10, Math.min(35, options.marginMm ?? 20));
+  const marginPx = isBeamer ? 52 : Math.round((clampedMarginMm * 96) / 25.4); // 20mm = 76px
+  const marginX = marginPx;
+  const marginTop = isBeamer ? 44 : marginPx;
+  const marginBottom = isBeamer ? 42 : marginPx;
   const contentW = pageW - marginX * 2;
+
+  const bodyFontPt = Math.max(10, Math.min(16, options.bodyFontSizePt ?? 12));
+  const bodyFontPx = Number(((bodyFontPt * 96) / 72).toFixed(2)); // 12pt -> 16px
 
   const pages: HTMLCanvasElement[] = [];
 
+  // Per-compile formula image cache keyed by (latex|display|fontSizePx|color|maxW)
+  const formulaCache = new Map<
+    string,
+    { img: HTMLImageElement | null; width: number; height: number; ascent: number; descent: number }
+  >();
+
+  const getFormulaAsset = async (
+    latex: string,
+    display: boolean,
+    fontSizePx: number,
+    inkColor: string,
+    maxWidthPx: number
+  ) => {
+    const key = `${display ? 'D' : 'I'}|${fontSizePx}|${inkColor}|${Math.round(maxWidthPx)}|${latex}`;
+    const hit = formulaCache.get(key);
+    if (hit) return hit;
+
+    const rendered = renderFormulaTokenToSvg(latex, display);
+    if (!rendered.ok || !rendered.svg) {
+      const empty = { img: null, width: 0, height: 0, ascent: 0, descent: 0 };
+      formulaCache.set(key, empty);
+      return empty;
+    }
+
+    const metrics = measureMathSvgMetrics(rendered.svg, {
+      fontSizePx,
+      display,
+      maxWidthPx,
+    });
+    const img = await rasterizeMathSvgToImage(
+      rendered.svg,
+      metrics.widthPx,
+      metrics.heightPx,
+      inkColor,
+      3.5
+    );
+    const entry = {
+      img,
+      width: metrics.widthPx,
+      height: metrics.heightPx,
+      ascent: metrics.ascentPx,
+      descent: metrics.descentPx,
+    };
+    formulaCache.set(key, entry);
+    return entry;
+  };
+
   const createPageCanvas = (pageNum: number) => {
     const canvas = document.createElement('canvas');
-    canvas.width = pageW * scale;
-    canvas.height = pageH * scale;
-    const ctx = canvas.getContext('2d')!;
-    ctx.scale(scale, scale);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, pageW, pageH);
+    canvas.width = pageW * canvasScale;
+    canvas.height = pageH * canvasScale;
+    const pageCtx = canvas.getContext('2d')!;
+    pageCtx.scale(canvasScale, canvasScale);
+    pageCtx.fillStyle = '#ffffff';
+    pageCtx.fillRect(0, 0, pageW, pageH);
 
     if (isBeamer) {
-      ctx.fillStyle = '#0B4F8A';
-      ctx.fillRect(0, 0, pageW, 10);
-      ctx.fillStyle = '#f1f5f9';
-      ctx.fillRect(0, pageH - 28, pageW, 28);
-      ctx.fillStyle = '#475569';
-      ctx.font = '12px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(parsed.title || 'Bài giảng Beamer – MathFix EDU Studio', marginX, pageH - 10);
-      ctx.textAlign = 'right';
-      ctx.fillText(`Trang ${pageNum}`, pageW - marginX, pageH - 10);
-      ctx.textAlign = 'left';
+      pageCtx.fillStyle = '#0B4F8A';
+      pageCtx.fillRect(0, 0, pageW, 10);
+      pageCtx.fillStyle = '#f1f5f9';
+      pageCtx.fillRect(0, pageH - 28, pageW, 28);
+      pageCtx.fillStyle = '#475569';
+      pageCtx.font = `12px ${UI_HEADING_FONT_FAMILY}`;
+      pageCtx.textBaseline = 'alphabetic';
+      pageCtx.fillText(parsed.title || 'Bài giảng Beamer – MathFix EDU Studio', marginX, pageH - 10);
+      pageCtx.textAlign = 'right';
+      pageCtx.fillText(`Trang ${pageNum}`, pageW - marginX, pageH - 10);
+      pageCtx.textAlign = 'left';
     } else {
-      ctx.fillStyle = '#64748b';
-      ctx.font = '11px "Plus Jakarta Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`Trang ${pageNum}`, pageW / 2, pageH - 24);
-      ctx.textAlign = 'left';
+      pageCtx.fillStyle = '#64748b';
+      pageCtx.font = `11px ${UI_HEADING_FONT_FAMILY}`;
+      pageCtx.textAlign = 'center';
+      pageCtx.textBaseline = 'alphabetic';
+      pageCtx.fillText(`Trang ${pageNum}`, pageW / 2, pageH - Math.max(20, Math.round(marginBottom * 0.42)));
+      pageCtx.textAlign = 'left';
     }
     pages.push(canvas);
-    return ctx;
+    return pageCtx;
   };
 
   let ctx = createPageCanvas(1);
   let y = marginTop;
 
   const ensureSpace = (needed: number) => {
-    if (y + needed > pageH - marginBottom) {
+    if (y + needed > pageH - marginBottom && y > marginTop + 2) {
       ctx = createPageCanvas(pages.length + 1);
       y = marginTop;
     }
   };
 
-  const drawRichParagraph = async (
+  /**
+   * Builds measured layout blocks (wrapped inline lines + display math + inline TikZ)
+   * without painting anything yet, allowing accurate height calculation and MCQ column selection.
+   */
+  const layoutRichText = async (
     text: string,
-    opts?: { boldPrefix?: string; indent?: number; fontSize?: number; color?: string }
-  ) => {
-    const fontSize = opts?.fontSize ?? 14.5;
-    const indent = opts?.indent ?? 0;
-    const lineHeight = fontSize * 1.65;
-    const startX = marginX + indent;
-    const maxX = marginX + contentW;
-    let x = startX;
+    opts: {
+      maxWidth: number;
+      fontSizePx?: number;
+      boldPrefix?: string;
+      color?: string;
+      prefixColor?: string;
+    }
+  ): Promise<{
+    blocks: PdfLayoutBlock[];
+    totalHeight: number;
+    maxLineWidth: number;
+    hasDisplayOrMultiline: boolean;
+  }> => {
+    const fontSize = opts.fontSizePx ?? bodyFontPx;
+    const regularFont = `400 ${fontSize}px ${BODY_FONT_FAMILY}`;
+    const boldFont = `700 ${fontSize}px ${BODY_FONT_FAMILY}`;
+    const italicFont = `italic 400 ${fontSize}px ${BODY_FONT_FAMILY}`;
+    const textColor = opts.color || '#0f172a';
+    const baseAscent = fontSize * 0.84;
+    const baseDescent = fontSize * 0.28;
+    const lineGap = Math.max(4, fontSize * 0.34);
 
-    ensureSpace(lineHeight + 4);
-    ctx.fillStyle = opts?.color || '#0f172a';
-    ctx.textBaseline = 'middle';
+    const blocks: PdfLayoutBlock[] = [];
+    let currentAtoms: PdfInlineAtom[] = [];
+    let currentLineW = 0;
+    let hasDisplayOrMultiline = false;
 
-    if (opts?.boldPrefix) {
-      ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", "Times New Roman", serif`;
+    const flushLine = () => {
+      if (currentAtoms.length === 0) return;
+      // Trim trailing whitespace atoms
+      while (currentAtoms.length > 0 && currentAtoms[currentAtoms.length - 1].kind === 'space') {
+        const popped = currentAtoms.pop()!;
+        currentLineW -= popped.width;
+      }
+      if (currentAtoms.length === 0) return;
+
+      let ascent = baseAscent;
+      let descent = baseDescent;
+      for (const a of currentAtoms) {
+        if (a.ascent > ascent) ascent = a.ascent;
+        if (a.descent > descent) descent = a.descent;
+      }
+      blocks.push({
+        kind: 'line',
+        line: {
+          atoms: currentAtoms,
+          width: currentLineW,
+          ascent,
+          descent,
+        },
+      });
+      currentAtoms = [];
+      currentLineW = 0;
+    };
+
+    const pushAtom = (atom: PdfInlineAtom) => {
+      if (atom.kind === 'space' && currentAtoms.length === 0) return;
+
+      const prevNoBreak =
+        currentAtoms.length > 0 && currentAtoms[currentAtoms.length - 1].noBreakAfter;
+
+      if (
+        !prevNoBreak &&
+        currentAtoms.length > 0 &&
+        currentLineW + atom.width > opts.maxWidth
+      ) {
+        flushLine();
+        if (atom.kind === 'space') return;
+      }
+      currentAtoms.push(atom);
+      currentLineW += atom.width;
+    };
+
+    if (opts.boldPrefix) {
+      ctx.font = boldFont;
       const bw = ctx.measureText(opts.boldPrefix).width;
-      ctx.fillText(opts.boldPrefix, x, y + lineHeight / 2);
-      x += bw + 4;
+      pushAtom({
+        kind: 'text',
+        text: opts.boldPrefix,
+        font: boldFont,
+        color: opts.prefixColor || textColor,
+        width: bw,
+        height: baseAscent + baseDescent,
+        ascent: baseAscent,
+        descent: baseDescent,
+        noBreakAfter: true,
+      });
+      ctx.font = regularFont;
+      const sw = ctx.measureText(' ').width;
+      pushAtom({
+        kind: 'space',
+        text: ' ',
+        font: regularFont,
+        color: textColor,
+        width: sw,
+        height: baseAscent + baseDescent,
+        ascent: baseAscent,
+        descent: baseDescent,
+        noBreakAfter: true,
+      });
     }
 
-    const runs = splitInlineMathRuns(text);
-    for (const run of runs) {
-      if (run.type === 'text') {
-        ctx.font = `400 ${fontSize}px "Plus Jakarta Sans", "Times New Roman", serif`;
-        const paragraphs = run.value.split('\n');
-        for (let pi = 0; pi < paragraphs.length; pi++) {
-          if (pi > 0) {
-            y += lineHeight;
-            ensureSpace(lineHeight);
-            x = startX;
+    const tokens = tokenizeMathContent(text || '');
+    for (const tok of tokens) {
+      if (tok.type === 'text') {
+        const readable = stripBasicLatexToReadable(tok.content);
+        const lines = readable.split('\n');
+        ctx.font = regularFont;
+        for (let li = 0; li < lines.length; li++) {
+          if (li > 0) {
+            flushLine();
+            hasDisplayOrMultiline = true;
           }
-          const words = paragraphs[pi].split(/(\s+)/);
-          for (const word of words) {
-            if (!word) continue;
-            const w = ctx.measureText(word).width;
-            if (x + w > maxX && x > startX) {
-              y += lineHeight;
-              ensureSpace(lineHeight);
-              x = startX;
-              if (/^\s+$/.test(word)) continue;
+          const parts = lines[li].split(/(\s+)/);
+          for (const part of parts) {
+            if (!part) continue;
+            const w = ctx.measureText(part).width;
+            if (/^\s+$/.test(part)) {
+              pushAtom({
+                kind: 'space',
+                text: ' ',
+                font: regularFont,
+                color: textColor,
+                width: ctx.measureText(' ').width,
+                height: baseAscent + baseDescent,
+                ascent: baseAscent,
+                descent: baseDescent,
+              });
+            } else {
+              pushAtom({
+                kind: 'text',
+                text: part,
+                font: regularFont,
+                color: textColor,
+                width: w,
+                height: baseAscent + baseDescent,
+                ascent: baseAscent,
+                descent: baseDescent,
+              });
             }
-            ctx.fillText(word, x, y + lineHeight / 2);
-            x += w;
           }
+        }
+      } else if (tok.type === 'tikz') {
+        flushLine();
+        hasDisplayOrMultiline = true;
+        const svg = renderTikzSnippetToSvg(tok.content);
+        const png = await svgMarkupToPngDataUrl(svg, 2);
+        const img = png ? await loadImageElement(png) : null;
+        if (img && img.width > 0 && img.height > 0) {
+          const maxFigW = Math.min(340, opts.maxWidth);
+          const drawW = Math.min(maxFigW, img.width * 0.45);
+          const drawH = (img.height / img.width) * drawW;
+          blocks.push({ kind: 'tikz', img, width: drawW, height: drawH });
+        }
+      } else if (tok.type === 'math_display') {
+        flushLine();
+        hasDisplayOrMultiline = true;
+        const asset = await getFormulaAsset(tok.content, true, fontSize, textColor, opts.maxWidth);
+        if (asset.img && asset.width > 0 && asset.height > 0) {
+          blocks.push({
+            kind: 'display_math',
+            img: asset.img,
+            width: asset.width,
+            height: asset.height,
+          });
+        } else {
+          ctx.font = italicFont;
+          const w = ctx.measureText(tok.content).width;
+          pushAtom({
+            kind: 'text',
+            text: tok.content,
+            font: italicFont,
+            color: textColor,
+            width: w,
+            height: baseAscent + baseDescent,
+            ascent: baseAscent,
+            descent: baseDescent,
+          });
+          flushLine();
         }
       } else {
-        const rendered = renderLatexToSvg(run.value, Boolean(run.display));
-        if (rendered.ok && rendered.svg) {
-          const png = await svgMarkupToPngDataUrl(rendered.svg, 2.2);
-          const img = png ? await loadImageElement(png) : null;
-          if (img && img.width > 0 && img.height > 0) {
-            const targetScale = run.display ? 0.56 : 0.44;
-            let drawW = img.width * targetScale;
-            let drawH = img.height * targetScale;
-            if (drawW > contentW - indent) {
-              const ratio = (contentW - indent) / drawW;
-              drawW *= ratio;
-              drawH *= ratio;
-            }
-            if (run.display) {
-              y += lineHeight * 0.7;
-              ensureSpace(drawH + 16);
-              ctx.drawImage(img, marginX + (contentW - drawW) / 2, y, drawW, drawH);
-              y += drawH + 10;
-              x = startX;
-            } else {
-              if (x + drawW > maxX && x > startX) {
-                y += lineHeight;
-                ensureSpace(Math.max(lineHeight, drawH + 4));
-                x = startX;
-              }
-              const offsetY = Math.max(0, (drawH - lineHeight) / 2);
-              if (offsetY > 0) {
-                ensureSpace(drawH + 6);
-                y += offsetY;
-              }
-              ctx.drawImage(img, x + 2, y + (lineHeight - drawH) / 2, drawW, drawH);
-              x += drawW + 5;
-              if (offsetY > 0) y += offsetY;
-            }
-            continue;
-          }
+        // Inline math ($...$ or \(...\)): natural size matching surrounding body font!
+        const asset = await getFormulaAsset(tok.content, false, fontSize, textColor, opts.maxWidth);
+        if (asset.img && asset.width > 0 && asset.height > 0) {
+          pushAtom({
+            kind: 'math',
+            img: asset.img,
+            width: asset.width,
+            height: asset.height,
+            ascent: asset.ascent,
+            descent: asset.descent,
+          });
+        } else {
+          ctx.font = italicFont;
+          const fallbackText = tok.content;
+          const w = ctx.measureText(fallbackText).width;
+          pushAtom({
+            kind: 'text',
+            text: fallbackText,
+            font: italicFont,
+            color: textColor,
+            width: w,
+            height: baseAscent + baseDescent,
+            ascent: baseAscent,
+            descent: baseDescent,
+          });
         }
-        // Fallback text if formula failed to rasterize
-        ctx.font = `italic ${fontSize}px "Times New Roman", serif`;
-        const w = ctx.measureText(run.value).width;
-        if (x + w > maxX && x > startX) {
-          y += lineHeight;
-          ensureSpace(lineHeight);
-          x = startX;
-        }
-        ctx.fillText(run.value, x, y + lineHeight / 2);
-        x += w + 3;
       }
     }
 
-    y += lineHeight + 5;
+    flushLine();
+
+    let totalHeight = 0;
+    let maxLineWidth = 0;
+    for (const blk of blocks) {
+      if (blk.kind === 'line') {
+        totalHeight += blk.line.ascent + blk.line.descent + lineGap;
+        if (blk.line.width > maxLineWidth) maxLineWidth = blk.line.width;
+      } else if (blk.kind === 'display_math') {
+        totalHeight += blk.height + 14;
+        if (blk.width > maxLineWidth) maxLineWidth = blk.width;
+      } else if (blk.kind === 'tikz') {
+        totalHeight += blk.height + 14;
+        if (blk.width > maxLineWidth) maxLineWidth = blk.width;
+      }
+    }
+
+    return { blocks, totalHeight, maxLineWidth, hasDisplayOrMultiline };
   };
 
-  // Title banner
+  /**
+   * Paints a laid-out set of blocks at (originX, startY), optionally allowing page breaks between lines.
+   */
+  const paintLayoutBlocks = (
+    blocks: PdfLayoutBlock[],
+    originX: number,
+    boxWidth: number,
+    fontSizePx: number,
+    opts?: { allowPageBreak?: boolean; fixedStartY?: number }
+  ): number => {
+    const lineGap = Math.max(4, fontSizePx * 0.34);
+    const allowBreak = opts?.allowPageBreak ?? true;
+    let cursorY = opts?.fixedStartY ?? y;
+
+    for (const blk of blocks) {
+      if (blk.kind === 'line') {
+        const lineH = blk.line.ascent + blk.line.descent + lineGap;
+        if (allowBreak) {
+          y = cursorY;
+          ensureSpace(lineH);
+          cursorY = y;
+        }
+        const baselineY = cursorY + blk.line.ascent + lineGap * 0.35;
+        let x = originX;
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'left';
+
+        for (const atom of blk.line.atoms) {
+          if (atom.kind === 'math' && atom.img) {
+            const drawTopY = baselineY - atom.ascent;
+            ctx.drawImage(atom.img, x, drawTopY, atom.width, atom.height);
+            x += atom.width;
+          } else if (atom.text) {
+            ctx.font = atom.font || `400 ${fontSizePx}px ${BODY_FONT_FAMILY}`;
+            ctx.fillStyle = atom.color || '#0f172a';
+            ctx.fillText(atom.text, x, baselineY);
+            x += atom.width;
+          }
+        }
+        cursorY += lineH;
+      } else if (blk.kind === 'display_math') {
+        const blockH = blk.height + 14;
+        if (allowBreak) {
+          y = cursorY;
+          ensureSpace(blockH);
+          cursorY = y;
+        }
+        const drawX = originX + Math.max(0, (boxWidth - blk.width) / 2);
+        ctx.drawImage(blk.img, drawX, cursorY + 5, blk.width, blk.height);
+        cursorY += blockH;
+      } else if (blk.kind === 'tikz') {
+        const blockH = blk.height + 14;
+        if (allowBreak) {
+          y = cursorY;
+          ensureSpace(blockH);
+          cursorY = y;
+        }
+        const drawX = originX + Math.max(0, (boxWidth - blk.width) / 2);
+        ctx.drawImage(blk.img, drawX, cursorY + 5, blk.width, blk.height);
+        cursorY += blockH;
+      }
+    }
+
+    if (allowBreak) {
+      y = cursorY;
+    }
+    return cursorY;
+  };
+
+  const drawRichParagraph = async (
+    text: string,
+    opts?: {
+      boldPrefix?: string;
+      indent?: number;
+      fontSizePx?: number;
+      color?: string;
+      prefixColor?: string;
+      gapAfter?: number;
+    }
+  ) => {
+    const fontSize = opts?.fontSizePx ?? bodyFontPx;
+    const indent = opts?.indent ?? 0;
+    const boxW = Math.max(120, contentW - indent);
+    const laid = await layoutRichText(text, {
+      maxWidth: boxW,
+      fontSizePx: fontSize,
+      boldPrefix: opts?.boldPrefix,
+      color: opts?.color,
+      prefixColor: opts?.prefixColor,
+    });
+    paintLayoutBlocks(laid.blocks, marginX + indent, boxW, fontSize, { allowPageBreak: true });
+    y += opts?.gapAfter ?? 4;
+  };
+
+  const drawTableLatex = async (tableLatex: string) => {
+    const rows = parseSimpleTabularRows(tableLatex);
+    if (rows.length === 0) return;
+    const colCount = Math.max(...rows.map((r) => r.length));
+    if (colCount <= 0) return;
+    const cellW = Math.floor(contentW / colCount);
+    const cellPadX = 8;
+    const cellPadY = 6;
+    const tableFont = Math.max(13, bodyFontPx - 1);
+
+    for (const row of rows) {
+      const laidCells = [];
+      let maxCellH = tableFont * 1.5;
+      for (let c = 0; c < colCount; c++) {
+        const laid = await layoutRichText(row[c] || '', {
+          maxWidth: Math.max(40, cellW - cellPadX * 2),
+          fontSizePx: tableFont,
+        });
+        laidCells.push(laid);
+        if (laid.totalHeight > maxCellH) maxCellH = laid.totalHeight;
+      }
+      const rowH = maxCellH + cellPadY * 2;
+      ensureSpace(rowH + 2);
+
+      for (let c = 0; c < colCount; c++) {
+        const cx = marginX + c * cellW;
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(cx, y, cellW, rowH);
+        paintLayoutBlocks(laidCells[c].blocks, cx + cellPadX, cellW - cellPadX * 2, tableFont, {
+          allowPageBreak: false,
+          fixedStartY: y + cellPadY,
+        });
+      }
+      y += rowH;
+    }
+    y += 8;
+  };
+
+  // Determine whether this is single-question preview or full document
+  const isSinglePreview =
+    typeof options.singleQuestionIndex === 'number' &&
+    options.singleQuestionIndex >= 0 &&
+    options.singleQuestionIndex < parsed.questions.length;
+
+  // Title Header (15pt = 20px for A4, 16pt+ for Beamer)
+  const titleFontPx = isBeamer ? 22 : 20;
   ctx.fillStyle = '#0f172a';
-  ctx.font = `700 ${isBeamer ? 22 : 18}px "Plus Jakarta Sans", serif`;
+  ctx.font = `700 ${titleFontPx}px ${UI_HEADING_FONT_FAMILY}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.fillText(parsed.title || 'Tài liệu LaTeX – MathFix EDU Studio', pageW / 2, y);
+  ctx.fillText(
+    isSinglePreview
+      ? `Xem trước Câu ${(options.singleQuestionIndex ?? 0) + 1}`
+      : parsed.title || 'Tài liệu LaTeX – MathFix EDU Studio',
+    pageW / 2,
+    y
+  );
   ctx.textAlign = 'left';
-  y += isBeamer ? 36 : 30;
+  y += isBeamer ? 32 : 28;
 
-  if (parsed.subtitle) {
+  const subtitleText = isSinglePreview
+    ? parsed.title || 'Bản xem trước nhanh 1 câu hỏi (không làm thay đổi đề thi gốc)'
+    : parsed.subtitle;
+  if (subtitleText) {
     ctx.fillStyle = '#475569';
-    ctx.font = 'italic 13.5px "Plus Jakarta Sans", serif';
+    ctx.font = `italic 14.5px ${UI_HEADING_FONT_FAMILY}`;
     ctx.textAlign = 'center';
-    ctx.fillText(parsed.subtitle, pageW / 2, y);
+    ctx.fillText(subtitleText, pageW / 2, y);
     ctx.textAlign = 'left';
     y += 22;
   }
@@ -742,84 +1141,172 @@ async function compileParsedToPdfBytesBrowser(
   y += 16;
 
   // Determine which questions to render
-  const questionsToRender: Array<{ q: StudioQuestionItem; num: number }> =
-    typeof options.singleQuestionIndex === 'number' &&
-    options.singleQuestionIndex >= 0 &&
-    options.singleQuestionIndex < parsed.questions.length
-      ? [{ q: parsed.questions[options.singleQuestionIndex], num: options.singleQuestionIndex + 1 }]
-      : parsed.questions.map((q, idx) => ({ q, num: idx + 1 }));
+  const questionsToRender: Array<{ q: StudioQuestionItem; num: number }> = isSinglePreview
+    ? [{ q: parsed.questions[options.singleQuestionIndex!], num: options.singleQuestionIndex! + 1 }]
+    : parsed.questions.map((q, idx) => ({ q, num: idx + 1 }));
 
   if (questionsToRender.length > 0) {
     for (const { q, num } of questionsToRender) {
-      await drawRichParagraph(q.prompt, { boldPrefix: `Câu ${num}.` });
+      // 1. Prompt
+      await drawRichParagraph(q.prompt, {
+        boldPrefix: `Câu ${num}.`,
+        gapAfter: 6,
+      });
 
+      // 2. Embedded Uploaded Image (if present)
+      if (q.imageDataUrl) {
+        const img = await loadImageElement(q.imageDataUrl);
+        if (img && img.width > 0 && img.height > 0) {
+          const maxImgW = Math.min(380, contentW);
+          const maxImgH = 260;
+          const ratio = Math.min(maxImgW / img.width, maxImgH / img.height, 1);
+          const drawW = img.width * ratio;
+          const drawH = img.height * ratio;
+          ensureSpace(drawH + 14);
+          ctx.drawImage(img, marginX + (contentW - drawW) / 2, y, drawW, drawH);
+          y += drawH + 10;
+        }
+      }
+
+      // 3. Embedded TikZ Figure (if present)
       if (q.tikzCode) {
         const svg = renderTikzSnippetToSvg(q.tikzCode);
         const png = await svgMarkupToPngDataUrl(svg, 2);
         const img = png ? await loadImageElement(png) : null;
-        if (img) {
+        if (img && img.width > 0 && img.height > 0) {
           const maxFigW = Math.min(360, contentW);
-          const drawW = Math.min(maxFigW, img.width * 0.5);
-          const drawH = (img.height / Math.max(1, img.width)) * drawW;
+          const drawW = Math.min(maxFigW, img.width * 0.48);
+          const drawH = (img.height / img.width) * drawW;
           ensureSpace(drawH + 14);
           ctx.drawImage(img, marginX + (contentW - drawW) / 2, y, drawW, drawH);
-          y += drawH + 12;
+          y += drawH + 10;
         }
       }
 
+      // 4. Embedded LaTeX Table (if present)
+      if (q.tableLatex) {
+        await drawTableLatex(q.tableLatex);
+      }
+
+      // 5. Options: Adaptive 4-col / 2-col / 1-col for MCQ!
       if (q.kind === 'mcq' && q.options.length > 0) {
-        for (const opt of q.options) {
-          const prefix = `${opt.label}.`;
-          await drawRichParagraph(opt.content, {
-            boldPrefix: prefix,
-            indent: 18,
-            fontSize: 14,
-            color: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
-          });
+        const optIndent = 10;
+        const optAreaW = contentW - optIndent;
+        const colGap = 16;
+
+        // First measure natural single-line width of each option
+        const singleLineMeasures = await Promise.all(
+          q.options.map((opt) =>
+            layoutRichText(opt.content, {
+              maxWidth: optAreaW,
+              fontSizePx: bodyFontPx,
+              boldPrefix: `${opt.label}.`,
+              color: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+              prefixColor: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+            })
+          )
+        );
+
+        const hasComplex = singleLineMeasures.some(
+          (m) => m.hasDisplayOrMultiline || m.blocks.length > 1
+        );
+        const cols = chooseMcqOptionColumns(
+          singleLineMeasures.map((m) => m.maxLineWidth),
+          hasComplex,
+          optAreaW,
+          colGap
+        );
+
+        if (cols === 1) {
+          for (let oi = 0; oi < q.options.length; oi++) {
+            const opt = q.options[oi];
+            await drawRichParagraph(opt.content, {
+              boldPrefix: `${opt.label}.`,
+              indent: optIndent,
+              fontSizePx: bodyFontPx,
+              color: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+              prefixColor: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+              gapAfter: 4,
+            });
+          }
+        } else {
+          const colW = (optAreaW - colGap * (cols - 1)) / cols;
+          // Re-layout each option constrained to exact colW
+          const colLayouts = await Promise.all(
+            q.options.map((opt) =>
+              layoutRichText(opt.content, {
+                maxWidth: colW,
+                fontSizePx: bodyFontPx,
+                boldPrefix: `${opt.label}.`,
+                color: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+                prefixColor: options.includeSolutions && opt.isCorrect ? '#047857' : '#0f172a',
+              })
+            )
+          );
+
+          for (let r = 0; r < colLayouts.length; r += cols) {
+            const rowItems = colLayouts.slice(r, r + cols);
+            const rowHeight = Math.max(...rowItems.map((it) => it.totalHeight));
+            ensureSpace(rowHeight + 4);
+            const rowStartY = y;
+            for (let c = 0; c < rowItems.length; c++) {
+              const colX = marginX + optIndent + c * (colW + colGap);
+              paintLayoutBlocks(rowItems[c].blocks, colX, colW, bodyFontPx, {
+                allowPageBreak: false,
+                fixedStartY: rowStartY,
+              });
+            }
+            y = rowStartY + rowHeight + 4;
+          }
         }
       } else if (q.kind === 'true_false' && q.options.length > 0) {
         for (const opt of q.options) {
           const mark = options.includeSolutions ? (opt.isCorrect ? ' [Đúng]' : ' [Sai]') : '';
           await drawRichParagraph(`${opt.content}${mark}`, {
             boldPrefix: `${opt.label})`,
-            indent: 18,
-            fontSize: 14,
+            indent: 14,
+            fontSizePx: bodyFontPx,
+            gapAfter: 4,
           });
         }
       } else if (q.kind === 'short_answer' && options.includeSolutions && q.shortAnswer) {
         await drawRichParagraph(q.shortAnswer, {
           boldPrefix: 'Đáp số:',
-          indent: 18,
-          fontSize: 14,
+          indent: 14,
+          fontSizePx: bodyFontPx,
           color: '#0b4f8a',
+          gapAfter: 4,
         });
       } else if (q.kind === 'cluster' && q.subQuestions) {
         for (let si = 0; si < q.subQuestions.length; si++) {
           const sq = q.subQuestions[si];
-          await drawRichParagraph(sq.prompt, { boldPrefix: `Ý ${si + 1}.`, indent: 14 });
+          await drawRichParagraph(sq.prompt, { boldPrefix: `Ý ${si + 1}.`, indent: 12, gapAfter: 4 });
           for (const opt of sq.options) {
             await drawRichParagraph(opt.content, {
               boldPrefix: `${opt.label}.`,
-              indent: 30,
-              fontSize: 13.5,
+              indent: 24,
+              fontSizePx: bodyFontPx,
+              gapAfter: 3,
             });
           }
         }
       }
 
+      // 6. Solution (if included)
       if (options.includeSolutions && q.solution) {
         await drawRichParagraph(q.solution, {
           boldPrefix: 'Lời giải.',
-          indent: 12,
-          fontSize: 13.5,
+          indent: 10,
+          fontSizePx: Math.max(13.5, bodyFontPx - 0.5),
           color: '#1e3a8a',
+          gapAfter: 6,
         });
       }
 
-      y += 6;
+      y += 8;
     }
   } else {
-    // Render generic LaTeX / Beamer body text + TikZ + math cleanly
+    // Render generic LaTeX / Beamer body text + TikZ + tables + math cleanly
     const bodyMatch = rawSource.match(/\\begin\{document\}([\s\S]*?)\\end\{document\}/);
     const bodyText = (bodyMatch ? bodyMatch[1] : rawSource)
       .replace(/\\maketitle|\\tableofcontents/g, '')
@@ -830,8 +1317,9 @@ async function compileParsedToPdfBytesBrowser(
       .replace(/\\begin\{center\}|\\end\{center\}/g, '')
       .trim();
 
-    // Extract any TikZ blocks and render them inline
-    const parts = bodyText.split(/(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\\begin\{circuitikz\}[\s\S]*?\\end\{circuitikz\})/g);
+    const parts = bodyText.split(
+      /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\\begin\{circuitikz\}[\s\S]*?\\end\{circuitikz\}|\\begin\{tabular\}[\s\S]*?\\end\{tabular\})/g
+    );
     for (const part of parts) {
       const trimmed = part.trim();
       if (!trimmed) continue;
@@ -839,31 +1327,41 @@ async function compileParsedToPdfBytesBrowser(
         const svg = renderTikzSnippetToSvg(trimmed);
         const png = await svgMarkupToPngDataUrl(svg, 2);
         const img = png ? await loadImageElement(png) : null;
-        if (img) {
-          const drawW = Math.min(380, contentW, img.width * 0.55);
-          const drawH = (img.height / Math.max(1, img.width)) * drawW;
+        if (img && img.width > 0 && img.height > 0) {
+          const drawW = Math.min(360, contentW, img.width * 0.48);
+          const drawH = (img.height / img.width) * drawW;
           ensureSpace(drawH + 14);
           ctx.drawImage(img, marginX + (contentW - drawW) / 2, y, drawW, drawH);
-          y += drawH + 12;
+          y += drawH + 10;
         }
+      } else if (trimmed.startsWith('\\begin{tabular}')) {
+        await drawTableLatex(trimmed);
       } else {
         const paras = trimmed.split(/\n\s*\n/);
         for (const para of paras) {
           const clean = para.trim();
           if (!clean) continue;
           if (clean.startsWith('### ')) {
-            await drawRichParagraph(clean.slice(4), { boldPrefix: '', fontSize: 16, color: '#0b4f8a' });
+            await drawRichParagraph(clean.slice(4), {
+              fontSizePx: 18.5,
+              color: '#0b4f8a',
+              gapAfter: 6,
+            });
           } else if (clean.startsWith('#### ')) {
-            await drawRichParagraph(clean.slice(5), { boldPrefix: '', fontSize: 15, color: '#1e293b' });
+            await drawRichParagraph(clean.slice(5), {
+              fontSizePx: 17,
+              color: '#1e293b',
+              gapAfter: 5,
+            });
           } else {
-            await drawRichParagraph(clean);
+            await drawRichParagraph(clean, { gapAfter: 6 });
           }
         }
       }
     }
   }
 
-  // Pack all rendered high-DPI pages into a real PDFDocument via pdf-lib
+  // Pack all rendered high-DPI A4 / Beamer pages into a genuine PDF 1.7 binary via pdf-lib
   const pdfDoc = await PDFDocument.create();
   pdfDoc.setTitle(parsed.title || 'MathFix EDU Studio Document');
   pdfDoc.setCreator('MathFix EDU Studio');
@@ -888,7 +1386,8 @@ async function compileParsedToPdfBytesBrowser(
  * Node/Headless fallback PDF compiler (used in automated Vitest suites where HTML5 Canvas is unavailable).
  */
 async function compileParsedToPdfBytesHeadless(
-  parsed: ParsedExTestDocument
+  parsed: ParsedExTestDocument,
+  options: LatexCompileOptions = {}
 ): Promise<{ pdfBytes: Uint8Array; pageCount: number }> {
   const pdfDoc = await PDFDocument.create();
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -901,19 +1400,32 @@ async function compileParsedToPdfBytesHeadless(
       .replace(/Đ/g, 'D')
       .replace(/[^\x20-\x7E]/g, ' ');
 
-  page.drawText(toAscii(parsed.title || 'MathFix EDU Studio'), {
-    x: 50,
+  const isSingle =
+    typeof options.singleQuestionIndex === 'number' &&
+    options.singleQuestionIndex >= 0 &&
+    options.singleQuestionIndex < parsed.questions.length;
+
+  const heading = isSingle
+    ? `Xem truoc Cau ${(options.singleQuestionIndex ?? 0) + 1}`
+    : parsed.title || 'MathFix EDU Studio';
+
+  page.drawText(toAscii(heading), {
+    x: 56,
     y: 785,
-    size: 16,
+    size: 15,
     font,
     color: rgb(0.04, 0.31, 0.54),
   });
 
+  const qs = isSingle
+    ? [{ q: parsed.questions[options.singleQuestionIndex!], num: options.singleQuestionIndex! + 1 }]
+    : parsed.questions.map((q, idx) => ({ q, num: idx + 1 }));
+
   let y = 755;
-  for (let i = 0; i < parsed.questions.length && y > 60; i++) {
-    const q = parsed.questions[i];
-    const line = toAscii(`Cau ${i + 1}. ${q.prompt.slice(0, 85)}`);
-    page.drawText(line, { x: 50, y, size: 11, font, color: rgb(0.1, 0.1, 0.1) });
+  for (const { q, num } of qs) {
+    if (y < 60) break;
+    const line = toAscii(`Cau ${num}. ${q.prompt.slice(0, 85)}`);
+    page.drawText(line, { x: 56, y, size: 12, font, color: rgb(0.1, 0.1, 0.1) });
     y -= 20;
   }
 
@@ -1040,7 +1552,7 @@ export class LatexCompilerSession {
     const { pdfBytes, pageCount } =
       typeof document !== 'undefined' && typeof HTMLCanvasElement !== 'undefined'
         ? await compileParsedToPdfBytesBrowser(parsed, texSource, options)
-        : await compileParsedToPdfBytesHeadless(parsed);
+        : await compileParsedToPdfBytesHeadless(parsed, options);
 
     const elapsedMs = Math.round(
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startTime

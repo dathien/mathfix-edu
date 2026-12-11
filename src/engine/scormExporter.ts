@@ -271,7 +271,9 @@ function buildOfflineScoHtml(options: ScormExportOptions): string {
   .q-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   .q-num { font-weight: 700; color: var(--accent); font-size: 16px; }
   .q-prompt { font-size: 17px; margin-bottom: 14px; overflow-x: auto; }
-  .q-prompt svg, .opt-content svg, .solution svg { vertical-align: middle; max-width: 100%; height: auto; }
+  .q-prompt svg, .opt-content svg, .solution svg { max-width: 100%; height: auto; }
+  .mf-math-inline { display: inline; vertical-align: baseline; }
+  .mf-math-display { display: block; text-align: center; overflow-x: auto; margin: 10px 0; }
   .tikz-box { margin: 12px 0; text-align: center; }
   .tikz-box svg { max-width: 100%; height: auto; }
   .opt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
