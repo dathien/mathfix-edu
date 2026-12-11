@@ -631,3 +631,83 @@ export function renderDiagramSceneToSvg(
   ${renderedElements}
 </svg>`;
 }
+
+/**
+ * Exports a 2D vector diagram scene (Math, Physics circuits/mechanics/optics, Chemistry lab)
+ * to clean, compile-ready TikZ / Circuitikz LaTeX code.
+ */
+export function exportDiagramSceneToLatex(scene: DiagramScene): string {
+  const hasCircuit = scene.elements.some(
+    (el) =>
+      el.type === 'symbol_physics' &&
+      ['resistor', 'variable_resistor', 'battery', 'lamp', 'switch_open', 'switch_closed', 'ammeter', 'voltmeter', 'capacitor', 'inductor'].includes(
+        String(el.symbolVariant || '')
+      )
+  );
+  const env = hasCircuit ? 'circuitikz' : 'tikzpicture';
+  const scaleX = 1 / 50;
+  const h = scene.height || 420;
+  const tx = (x: number) => Number((x * scaleX).toFixed(2));
+  const ty = (y: number) => Number(((h - y) * scaleX).toFixed(2));
+
+  const circuitMap: Record<string, string> = {
+    resistor: 'R',
+    variable_resistor: 'vR',
+    battery: 'battery1',
+    lamp: 'lamp',
+    switch_open: 'nos',
+    switch_closed: 'cspst',
+    ammeter: 'ammeter',
+    voltmeter: 'voltmeter',
+    capacitor: 'C',
+    inductor: 'L',
+  };
+
+  const lines: string[] = [
+    `% Xuất tự động từ MathFix EDU Studio (${hasCircuit ? 'Circuitikz' : 'TikZ'})`,
+    `\\begin{${env}}[>=stealth, line cap=round, line join=round]`,
+  ];
+
+  for (const el of scene.elements) {
+    const style = el.strokeStyle === 'dashed' ? ', dashed' : el.strokeStyle === 'dotted' ? ', dotted' : '';
+    const lbl = el.label ? el.label.replace(/[{}\\]/g, '') : '';
+
+    if (el.type === 'symbol_physics' && el.symbolVariant && circuitMap[el.symbolVariant]) {
+      const w = (el.width ?? 90) / 2;
+      const x1 = tx(el.x - w);
+      const x2 = tx(el.x + w);
+      const y0 = ty(el.y);
+      const comp = circuitMap[el.symbolVariant];
+      const lblPart = lbl ? `, l=$${lbl}$` : '';
+      lines.push(`  \\draw (${x1}, ${y0}) to[${comp}${lblPart}] (${x2}, ${y0});`);
+    } else if (el.type === 'segment' || el.type === 'line' || el.type === 'ray' || el.type === 'vector') {
+      const arrow = el.type === 'vector' || el.type === 'ray' ? ', ->' : '';
+      lines.push(
+        `  \\draw[thick${style}${arrow}] (${tx(el.x)}, ${ty(el.y)}) -- (${tx(el.x2 ?? el.x + 80)}, ${ty(el.y2 ?? el.y)});`
+      );
+    } else if (el.type === 'circle') {
+      lines.push(`  \\draw[thick${style}] (${tx(el.x)}, ${ty(el.y)}) circle (${Number(((el.radius ?? 55) * scaleX).toFixed(2))});`);
+    } else if (el.type === 'rect') {
+      const w = el.width ?? 100;
+      const rh = el.height ?? 70;
+      lines.push(
+        `  \\draw[thick${style}] (${tx(el.x)}, ${ty(el.y + rh)}) rectangle (${tx(el.x + w)}, ${ty(el.y)});`
+      );
+    } else if (el.type === 'polygon' && el.points && el.points.length >= 3) {
+      const pts = el.points.map((p) => `(${tx(el.x + p.x)}, ${ty(el.y + p.y)})`).join(' -- ');
+      lines.push(`  \\draw[thick${style}] ${pts} -- cycle;`);
+    } else if (el.type === 'point') {
+      lines.push(`  \\fill (${tx(el.x)}, ${ty(el.y)}) circle (1.8pt) node[above right] {$${lbl || 'A'}$};`);
+    } else if (el.type === 'text' || el.type === 'formula') {
+      const content = el.type === 'formula' ? `$${el.formulaLatex || lbl || 'x'}$` : lbl || 'Nhãn';
+      lines.push(`  \\node at (${tx(el.x)}, ${ty(el.y)}) {${content}};`);
+    } else if (el.type === 'symbol_physics' || el.type === 'symbol_chem') {
+      lines.push(
+        `  \\node[draw, rounded corners, minimum width=1.4cm, minimum height=0.8cm] at (${tx(el.x)}, ${ty(el.y)}) {${lbl || el.symbolVariant || 'Thiết bị'}};`
+      );
+    }
+  }
+
+  lines.push(`\\end{${env}}`);
+  return lines.join('\n');
+}

@@ -483,6 +483,38 @@ export const ChemStructureStudio: React.FC<ChemStructureStudioProps> = ({
           </button>
           <button
             type="button"
+            onClick={async () => {
+              const { exportChemStructureToChemfig } = await import('../../engine/chemStructureEngine');
+              const code = exportChemStructureToChemfig(state);
+              try {
+                await navigator.clipboard.writeText(code);
+                setStatusMsg(`Đã sao chép mã Chemfig: ${code}`);
+              } catch {
+                setStatusMsg(code);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14.5px] font-medium border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
+          >
+            <span>Xuất Chemfig</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const { exportChemStructureToMhchem } = await import('../../engine/chemStructureEngine');
+              const code = exportChemStructureToMhchem(state);
+              try {
+                await navigator.clipboard.writeText(code);
+                setStatusMsg(`Đã sao chép công thức mhchem: ${code}`);
+              } catch {
+                setStatusMsg(code);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14.5px] font-medium border border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+          >
+            <span>Xuất \ce&#123;&#125;</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               onSaveToLibrary({ name: title.trim() || 'Cấu tạo Hóa học', state });
               setStatusMsg('Đã lưu công thức cấu tạo vào Thư viện cá nhân.');

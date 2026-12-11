@@ -1,8 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Download, Eye, EyeOff, Image as ImageIcon, Plus, Save, Trash2, X } from 'lucide-react';
+import { Calculator, Check, Code2, Download, Eye, EyeOff, Image as ImageIcon, Plus, Save, Trash2, X } from 'lucide-react';
 import { GraphExpressionItem, GraphPlotState, GraphViewMode, StrokeStyle } from '../../engine/figureTypes';
 import {
+  analyzeFunctionExpression,
   createDefaultGraphState,
+  exportGraphToPgfPlots,
+  exportGraphToTikz,
+  exportVariationTableToTkzTab,
   renderGraphPlotToSvg,
   validateMathExpression,
 } from '../../engine/graphEngine';
@@ -30,6 +34,8 @@ const PRESET_EXPRESSIONS = [
   { label: 'Bậc ba', expr: 'x^3 - 3*x', title: 'y = x³ - 3x' },
   { label: 'Trùng phương', expr: 'x^4 - 2*x^2', title: 'y = x⁴ - 2x²' },
   { label: 'Phân thức (TCĐ)', expr: '(2*x - 1)/(x - 1)', title: 'y = (2x-1)/(x-1)' },
+  { label: 'Bậc 2 / Bậc 1 (TCX)', expr: '(x^2 - x + 1)/(x - 1)', title: 'y = (x²-x+1)/(x-1)' },
+  { label: 'Căn thức', expr: 'sqrt(x + 2)', title: 'y = √(x+2)' },
   { label: 'Hàm mũ 2^x', expr: '2^x', title: 'y = 2^x' },
   { label: 'Logarit ln(x)', expr: 'ln(x)', title: 'y = ln(x)' },
   { label: 'Lượng giác sin(x)', expr: 'sin(x)', title: 'y = sin(x)' },
@@ -54,8 +60,31 @@ export const FunctionGraphStudio: React.FC<FunctionGraphStudioProps> = ({
   const [title, setTitle] = useState(initialTitle);
   const [caption, setCaption] = useState(initialCaption);
   const [statusMsg, setStatusMsg] = useState('');
+  const [latexExportMode, setLatexExportMode] = useState<'none' | 'pgfplots' | 'tikz' | 'tkztab'>('none');
 
   const svgMarkup = useMemo(() => renderGraphPlotToSvg(state), [state]);
+  const primaryExpr = state.expressions.find((e) => e.visible)?.expression || '';
+  const analysis = useMemo(
+    () => (primaryExpr ? analyzeFunctionExpression(primaryExpr, state.xMin, state.xMax) : null),
+    [primaryExpr, state.xMin, state.xMax]
+  );
+
+  const generatedLatex = useMemo(() => {
+    if (latexExportMode === 'pgfplots') return exportGraphToPgfPlots(state);
+    if (latexExportMode === 'tikz') return exportGraphToTikz(state);
+    if (latexExportMode === 'tkztab') return exportVariationTableToTkzTab(state);
+    return '';
+  }, [latexExportMode, state]);
+
+  const applyAnalysisToVariationTable = () => {
+    if (!analysis || analysis.suggestedVariationColumns.length < 2) return;
+    setState((p) => ({
+      ...p,
+      viewMode: 'variation_table',
+      tableColumns: analysis.suggestedVariationColumns,
+    }));
+    setStatusMsg('Đã tự động lập Bảng biến thiên từ kết quả khảo sát hàm số.');
+  };
 
   const addCurve = (expr = 'x^2 - 1', label = 'y = x^2 - 1') => {
     const nextColor = CURVE_COLORS[state.expressions.length % CURVE_COLORS.length];
@@ -451,14 +480,93 @@ export const FunctionGraphStudio: React.FC<FunctionGraphStudioProps> = ({
           )}
         </aside>
 
-        {/* CENTER LIVE PREVIEW */}
-        <div className="bg-slate-100/70 p-6 flex items-center justify-center overflow-auto">
+        {/* CENTER LIVE PREVIEW + AUTO ANALYSIS + LATEX CODE */}
+        <div className="bg-slate-100/70 p-5 flex flex-col items-center gap-4 overflow-auto">
           <div className="bg-white rounded-xl border border-slate-300 shadow-sm p-4 max-w-full">
             <div
               className="[&>svg]:max-w-full [&>svg]:h-auto"
               dangerouslySetInnerHTML={{ __html: svgMarkup }}
             />
           </div>
+
+          {analysis && (
+            <div className="w-full max-w-3xl bg-white rounded-xl border border-slate-200 shadow-xs p-4 space-y-2.5 text-[14.5px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <div className="flex items-center gap-2 font-bold text-slate-900">
+                  <Calculator className="w-4 h-4 text-blue-600" />
+                  <span>Khảo sát hàm số tự động (phân biệt kết quả chính xác & xấp xỉ)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={applyAnalysisToVariationTable}
+                  className="px-3 py-1 rounded-lg bg-blue-600 text-white text-[13.5px] font-semibold hover:bg-blue-700"
+                >
+                  Tự điền vào Bảng biến thiên
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-slate-700">
+                <div><strong>Tập xác định:</strong> {analysis.domainDescription}</div>
+                <div><strong>Đạo hàm:</strong> {analysis.derivativeDescription}</div>
+                <div>
+                  <strong>Nghiệm (trên miền hiển thị):</strong>{' '}
+                  {analysis.roots.length > 0
+                    ? analysis.roots.map((r) => `${r.display}${r.isExact ? '' : ' (xấp xỉ)'}`).join('; ')
+                    : 'Không có nghiệm trong miền'}
+                </div>
+                <div>
+                  <strong>Cực trị:</strong>{' '}
+                  {analysis.criticalPoints.length > 0
+                    ? analysis.criticalPoints
+                        .map((c) => `${c.kind === 'max' ? 'CĐ' : c.kind === 'min' ? 'CT' : 'Uốn'}(${c.x.display}; ${c.y.display})`)
+                        .join('; ')
+                    : 'Không có cực trị'}
+                </div>
+                <div>
+                  <strong>Đồng biến:</strong>{' '}
+                  {analysis.increasingIntervals.length > 0 ? analysis.increasingIntervals.join('; ') : '—'}
+                </div>
+                <div>
+                  <strong>Nghịch biến:</strong>{' '}
+                  {analysis.decreasingIntervals.length > 0 ? analysis.decreasingIntervals.join('; ') : '—'}
+                </div>
+                <div className="md:col-span-2">
+                  <strong>Tiệm cận:</strong>{' '}
+                  {[
+                    ...analysis.verticalAsymptotes.map((v) => `TCĐ: x = ${v.display}`),
+                    ...analysis.horizontalAsymptotes.map((h) => `TCN: ${h}`),
+                    ...(analysis.obliqueAsymptote ? [`TCX: ${analysis.obliqueAsymptote}`] : []),
+                  ].join(' | ') || 'Không có tiệm cận'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {latexExportMode !== 'none' && (
+            <div className="w-full max-w-3xl bg-white rounded-xl border border-slate-200 p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-800">
+                  Mã LaTeX ({latexExportMode === 'pgfplots' ? 'PGFPlots' : latexExportMode === 'tikz' ? 'TikZ' : 'tkz-tab'})
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(generatedLatex);
+                      setStatusMsg('Đã sao chép mã LaTeX vào clipboard.');
+                    } catch {
+                      setStatusMsg('Hãy sao chép trực tiếp từ khung mã.');
+                    }
+                  }}
+                  className="px-3 py-1 rounded-lg bg-blue-600 text-white text-[13.5px] font-semibold hover:bg-blue-700"
+                >
+                  Sao chép mã
+                </button>
+              </div>
+              <pre className="max-h-56 overflow-auto rounded-lg bg-slate-900 p-3 text-[13px] font-mono text-emerald-300">
+                {generatedLatex}
+              </pre>
+            </div>
+          )}
         </div>
       </div>
 
@@ -472,6 +580,36 @@ export const FunctionGraphStudio: React.FC<FunctionGraphStudioProps> = ({
           <button type="button" onClick={handleExportPng} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14.5px] font-medium border border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
             <ImageIcon className="w-4 h-4" />
             <span>Xuất PNG</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLatexExportMode((m) => (m === 'pgfplots' ? 'none' : 'pgfplots'))}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[14px] font-medium border ${
+              latexExportMode === 'pgfplots' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          >
+            <Code2 className="w-4 h-4" />
+            <span>PGFPlots</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLatexExportMode((m) => (m === 'tikz' ? 'none' : 'tikz'))}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[14px] font-medium border ${
+              latexExportMode === 'tikz' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          >
+            <Code2 className="w-4 h-4" />
+            <span>TikZ</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLatexExportMode((m) => (m === 'tkztab' ? 'none' : 'tkztab'))}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[14px] font-medium border ${
+              latexExportMode === 'tkztab' ? 'border-blue-500 bg-blue-50 text-blue-700' : 'border-slate-300 bg-white text-slate-700'
+            }`}
+          >
+            <Code2 className="w-4 h-4" />
+            <span>tkz-tab</span>
           </button>
           <button
             type="button"

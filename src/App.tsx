@@ -5,13 +5,20 @@ import {
   Check,
   ChevronDown,
   ClipboardCopy,
+  Code2,
   Copy,
+  Database,
   FileDown,
   FileText,
+  Gamepad2,
   GitCompare,
+  LayoutTemplate,
   Maximize2,
   Minimize2,
+  Package,
   PenTool,
+  Presentation,
+  Radio,
   Shapes,
   WifiOff,
   XCircle,
@@ -111,8 +118,29 @@ import {
   svgMarkupToPngDataUrl,
 } from './engine/svgSanitizer';
 import type { DrawingWorkspaceMode } from './components/drawing/DrawingWorkspace';
+import { DEFAULT_EX_TEST_SAMPLE, StudioQuestionItem } from './engine/exTestParser';
+import { STARTER_BANK_QUESTIONS } from './engine/questionBankEngine';
 
 const DrawingWorkspace = React.lazy(() => import('./components/drawing/DrawingWorkspace'));
+const LatexStudioWorkspace = React.lazy(() => import('./components/studio/LatexStudioWorkspace'));
+const TemplateGalleryWorkspace = React.lazy(() => import('./components/studio/TemplateGalleryWorkspace'));
+const QuestionBankWorkspace = React.lazy(() => import('./components/studio/QuestionBankWorkspace'));
+const PresentationStudioWorkspace = React.lazy(() => import('./components/studio/PresentationStudioWorkspace'));
+const GameArenaWorkspace = React.lazy(() => import('./components/studio/GameArenaWorkspace'));
+const OnlineExamWorkspace = React.lazy(() => import('./components/studio/OnlineExamWorkspace'));
+const ScormExportWorkspace = React.lazy(() => import('./components/studio/ScormExportWorkspace'));
+
+type StudioViewMode =
+  | 'workspace'
+  | 'latex'
+  | 'drawing'
+  | 'templates'
+  | 'bank'
+  | 'presentation'
+  | 'arena'
+  | 'exam_room'
+  | 'scorm'
+  | 'guide';
 
 interface ToastState {
   message: string;
@@ -196,12 +224,37 @@ export default function App() {
   const [processingProgress, setProcessingProgress] = useState<number | null>(null);
   const [extraWarnings, setExtraWarnings] = useState<string[]>([]);
 
+  // Detect ?room=CODE query string so students joining via link/QR land directly in Exam Room
+  const initialRoomCode = useMemo(() => {
+    try {
+      const code = new URLSearchParams(window.location.search).get('room');
+      return code ? code.trim().toUpperCase().slice(0, 16) : '';
+    } catch {
+      return '';
+    }
+  }, []);
+
   // Workspace view & Ribbon state
-  const [viewMode, setViewMode] = useState<'workspace' | 'guide' | 'drawing'>('workspace');
+  const [viewMode, setViewMode] = useState<StudioViewMode>(
+    initialRoomCode ? 'exam_room' : 'workspace'
+  );
   const [drawingMode, setDrawingMode] = useState<DrawingWorkspaceMode>('vector_2d');
   const [ribbonTab, setRibbonTab] = useState<RibbonTabId>('clipboard');
   const [ribbonCollapsed, setRibbonCollapsed] = useState<boolean>(false);
   const [activePanel, setActivePanel] = useState<DockedPanelId>('none');
+
+  // Shared Studio cross-module state (LaTeX <-> Templates <-> Bank <-> Presentation <-> Arena <-> Exam <-> SCORM)
+  const [studioLatexSource, setStudioLatexSource] = useState<string>(DEFAULT_EX_TEST_SAMPLE);
+  const [studioLatexKey, setStudioLatexKey] = useState<number>(0);
+  const [studioQuestions, setStudioQuestions] = useState<StudioQuestionItem[]>(
+    () => STARTER_BANK_QUESTIONS
+  );
+  const [studioExamTitle, setStudioExamTitle] = useState<string>(
+    'Đề kiểm tra Toán – Lí – Hóa (MathFix EDU Studio)'
+  );
+  const [incomingBankQuestions, setIncomingBankQuestions] = useState<StudioQuestionItem[] | null>(
+    null
+  );
 
   // Scientific Figures & Figure Library state (IndexedDB v3 offline persistence)
   const [figuresMap, setFiguresMap] = useState<Map<string, FigureAsset>>(() => new Map());
@@ -1588,7 +1641,7 @@ export default function App() {
         className="hidden"
       />
 
-      {/* HEADER — Clean 3-zone bar (Section XXIV branding) */}
+      {/* HEADER — MathFix EDU Studio Brand + Clean Single-Line Studio Module Bar */}
       <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6">
           {/* Brand Zone */}
@@ -1599,90 +1652,50 @@ export default function App() {
           >
             <img
               src="/icon.svg"
-              alt="Logo MathFix EDU"
+              alt="Logo MathFix EDU Studio"
               className="h-9 w-9 rounded-lg shrink-0"
               referrerPolicy="no-referrer"
             />
             <div className="flex flex-col leading-tight">
               <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
-                MathFix EDU
+                MathFix EDU Studio
               </span>
-              <span className="hidden sm:block text-xs font-medium text-slate-500 whitespace-nowrap">
-                Sao chép – Soạn thảo – Chuyển đổi – Sử dụng ngay
+              <span className="hidden sm:block text-[13px] font-medium text-slate-500 whitespace-nowrap">
+                Soạn thảo thông minh – Công thức chuẩn xác – Học liệu sáng tạo.
               </span>
             </div>
           </button>
 
-          {/* Center Nav */}
-          <nav className="hidden md:flex items-center gap-6 text-[15px] font-medium text-slate-600">
-            <button
-              type="button"
-              onClick={() => setViewMode('workspace')}
-              className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                viewMode === 'workspace' && !compareMode && activePanel !== 'library'
-                  ? 'text-[#0B4F8A] font-semibold'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <PenTool className="h-4 w-4" aria-hidden="true" />
-              <span>Soạn thảo</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                viewMode === 'drawing' ? setViewMode('workspace') : openDrawingMode('vector_2d')
-              }
-              className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                viewMode === 'drawing' ? 'text-[#0B4F8A] font-semibold' : 'hover:text-slate-900'
-              }`}
-            >
-              <Shapes className="h-4 w-4" aria-hidden="true" />
-              <span>Vẽ hình</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('workspace');
-                setCompareMode((v) => !v);
-              }}
-              className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                viewMode === 'workspace' && compareMode
-                  ? 'text-[#0B4F8A] font-semibold'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <GitCompare className="h-4 w-4" aria-hidden="true" />
-              <span>Đối chiếu</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setViewMode('workspace');
-                setActivePanel((p) => (p === 'library' ? 'none' : 'library'));
-              }}
-              className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                viewMode === 'workspace' && activePanel === 'library'
-                  ? 'text-[#0B4F8A] font-semibold'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              <BookMarked className="h-4 w-4" aria-hidden="true" />
-              <span>Thư viện</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode((m) => (m === 'guide' ? 'workspace' : 'guide'))}
-              className={`inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                viewMode === 'guide' ? 'text-[#0B4F8A] font-semibold' : 'hover:text-slate-900'
-              }`}
-            >
-              <BookOpen className="h-4 w-4" aria-hidden="true" />
-              <span>Hướng dẫn</span>
-            </button>
-          </nav>
-
           {/* Right Action Zone */}
           <div className="flex items-center gap-2 shrink-0">
+            {viewMode === 'workspace' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCompareMode((v) => !v)}
+                  className={`hidden xl:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[15px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    compareMode
+                      ? 'border-[#0B4F8A] bg-blue-50 text-[#0B4F8A]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <GitCompare className="h-4 w-4" aria-hidden="true" />
+                  <span>Đối chiếu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivePanel((p) => (p === 'library' ? 'none' : 'library'))}
+                  className={`hidden xl:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[15px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                    activePanel === 'library'
+                      ? 'border-[#0B4F8A] bg-blue-50 text-[#0B4F8A]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <BookMarked className="h-4 w-4" aria-hidden="true" />
+                  <span>Thư viện</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={handleExportWord}
@@ -1708,11 +1721,62 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {/* Single-line Non-Wrapping Studio Module Navigation */}
+        <nav
+          aria-label="Không gian chức năng MathFix EDU Studio"
+          className="border-t border-slate-200 bg-slate-50/90"
+        >
+          <div className="mx-auto flex max-w-[1600px] items-center gap-1 overflow-x-auto px-4 sm:px-6">
+            {(
+              [
+                { id: 'workspace', label: 'Công thức & Word', icon: PenTool },
+                { id: 'latex', label: 'LaTeX Studio', icon: Code2 },
+                { id: 'drawing', label: 'Vẽ hình 2D/3D', icon: Shapes },
+                { id: 'templates', label: '88 Mẫu tài liệu', icon: LayoutTemplate },
+                { id: 'bank', label: 'Ngân hàng & Trộn đề', icon: Database },
+                { id: 'presentation', label: 'Trình chiếu 16:9', icon: Presentation },
+                { id: 'arena', label: 'Đấu trường', icon: Gamepad2 },
+                { id: 'exam_room', label: 'Phòng thi Online', icon: Radio },
+                { id: 'scorm', label: 'Xuất SCORM', icon: Package },
+                { id: 'guide', label: 'Hướng dẫn', icon: BookOpen },
+              ] as Array<{
+                id: StudioViewMode;
+                label: string;
+                icon: React.FC<{ className?: string }>;
+              }>
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = viewMode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    if (tab.id === 'drawing' && viewMode !== 'drawing') {
+                      openDrawingMode('vector_2d');
+                    } else {
+                      setViewMode(tab.id);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-[15px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'border-[#0B4F8A] text-[#0B4F8A] font-semibold bg-white'
+                      : 'border-transparent text-slate-700 hover:text-slate-950 hover:bg-white/60'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </header>
 
       {/* TOAST FEEDBACK */}
       {toast && (
-        <div className="no-print fixed bottom-16 right-4 z-50 max-w-md rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white shadow-xl">
+        <div className="no-print fixed bottom-16 right-4 z-50 max-w-md rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-[15px] text-white shadow-xl">
           <div className="flex items-start gap-2.5">
             {toast.tone === 'success' && <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />}
             <span>{toast.message}</span>
@@ -1720,7 +1784,7 @@ export default function App() {
         </div>
       )}
 
-      {/* DEDICATED FULL-PAGE GUIDE VIEW (Section XXI) OR DEDICATED DRAWING WORKSPACE */}
+      {/* DEDICATED STUDIO WORKSPACES */}
       {viewMode === 'guide' ? (
         <GuideView
           onBack={() => setViewMode('workspace')}
@@ -1729,13 +1793,14 @@ export default function App() {
           onOpenLibrary={() => {
             setLibraryTab('all');
             setActivePanel('library');
+            setViewMode('workspace');
           }}
         />
       ) : viewMode === 'drawing' ? (
         <Suspense
           fallback={
             <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
-              Đang tải Không gian Vẽ hình khoa học MathFix EDU...
+              Đang tải Không gian Vẽ hình 2D/3D MathFix EDU Studio...
             </div>
           }
         >
@@ -1756,6 +1821,169 @@ export default function App() {
               setEditingFigureId(null);
               setViewMode('workspace');
             }}
+          />
+        </Suspense>
+      ) : viewMode === 'latex' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải LaTeX Studio &amp; Trình biên dịch PDF offline...
+            </div>
+          }
+        >
+          <LatexStudioWorkspace
+            key={studioLatexKey}
+            initialTex={studioLatexSource}
+            figuresByName={Object.fromEntries(
+              Array.from(figuresMap.values())
+                .filter((f): f is FigureAsset & { svgMarkup: string } => Boolean(f.svgMarkup))
+                .map((f) => [f.title || f.id, f.svgMarkup])
+            )}
+            onSendQuestionsToBank={(qs, title) => {
+              setIncomingBankQuestions(qs);
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('bank');
+              notify(`Đã chuyển ${qs.length} câu hỏi sang Ngân hàng câu hỏi.`, 'success');
+            }}
+            onSendToPresentation={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('presentation');
+              notify(`Đã nạp ${qs.length} câu vào Trình chiếu 16:9.`, 'success');
+            }}
+            onSendToArena={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('arena');
+              notify(`Đã nạp ${qs.length} câu vào Đấu trường.`, 'success');
+            }}
+            onSendToOnlineExam={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('exam_room');
+              notify(`Đã nạp ${qs.length} câu sang Phòng thi trực tuyến.`, 'success');
+            }}
+            onSendToScorm={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('scorm');
+              notify(`Đã nạp ${qs.length} câu sang trình Xuất SCORM.`, 'success');
+            }}
+            onOpenDrawingStudio={() => openDrawingMode('geometry_3d')}
+          />
+        </Suspense>
+      ) : viewMode === 'templates' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Kho 88 Mẫu tài liệu giáo dục...
+            </div>
+          }
+        >
+          <TemplateGalleryWorkspace
+            onOpenInLatexStudio={(latex, title) => {
+              setStudioLatexSource(latex);
+              setStudioLatexKey((k) => k + 1);
+              setStudioExamTitle(title);
+              setViewMode('latex');
+              notify(`Đã mở mẫu "${title}" trong LaTeX Studio.`, 'success');
+            }}
+            onOpenInWordWorkspace={(plain, title) => {
+              updateRawText(plain, 'plain');
+              runConversion(plain, 'plain', []);
+              setStudioExamTitle(title);
+              setViewMode('workspace');
+              notify(`Đã nạp mẫu "${title}" vào Soạn thảo Word & Công thức.`, 'success');
+            }}
+          />
+        </Suspense>
+      ) : viewMode === 'bank' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Ngân hàng câu hỏi &amp; Trộn đề thông minh...
+            </div>
+          }
+        >
+          <QuestionBankWorkspace
+            incomingQuestions={incomingBankQuestions}
+            onOpenLatexInStudio={(tex, title) => {
+              setStudioLatexSource(tex);
+              setStudioLatexKey((k) => k + 1);
+              setStudioExamTitle(title);
+              setViewMode('latex');
+              notify(`Đã mở đề "${title}" trong LaTeX Studio.`, 'success');
+            }}
+            onSendToPresentation={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('presentation');
+            }}
+            onSendToArena={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('arena');
+            }}
+            onSendToOnlineExam={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('exam_room');
+            }}
+            onSendToScorm={(qs, title) => {
+              setStudioQuestions(qs);
+              setStudioExamTitle(title);
+              setViewMode('scorm');
+            }}
+          />
+        </Suspense>
+      ) : viewMode === 'presentation' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Không gian Trình chiếu 16:9...
+            </div>
+          }
+        >
+          <PresentationStudioWorkspace questions={studioQuestions} title={studioExamTitle} />
+        </Suspense>
+      ) : viewMode === 'arena' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Đấu trường lớp học...
+            </div>
+          }
+        >
+          <GameArenaWorkspace questions={studioQuestions} title={studioExamTitle} />
+        </Suspense>
+      ) : viewMode === 'exam_room' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Phòng thi trực tuyến &amp; Quản lí điểm...
+            </div>
+          }
+        >
+          <OnlineExamWorkspace
+            questions={studioQuestions}
+            examTitle={studioExamTitle}
+            initialRoomCode={initialRoomCode}
+            onNotify={(msg) => notify(msg, 'info')}
+          />
+        </Suspense>
+      ) : viewMode === 'scorm' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-10 text-base text-slate-600">
+              Đang tải Trình xuất học liệu SCORM 1.2 / 2004...
+            </div>
+          }
+        >
+          <ScormExportWorkspace
+            questions={studioQuestions}
+            examTitle={studioExamTitle}
+            onNotify={(msg) => notify(msg, 'success')}
           />
         </Suspense>
       ) : (

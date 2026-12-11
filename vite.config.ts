@@ -12,12 +12,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'pdf.worker.min.mjs'],
+        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'pdf.worker.min.mjs', 'latex-worker.js'],
         manifest: {
           id: '/',
-          name: 'MathFix EDU',
-          short_name: 'MathFix',
-          description: 'Bộ công cụ soạn thảo, sửa lỗi và chuẩn hóa công thức Toán – Vật lí – Hóa học. Sao chép – Soạn thảo – Chuyển đổi – Sử dụng ngay.',
+          name: 'MathFix EDU Studio',
+          short_name: 'MathFix Studio',
+          description: 'Soạn thảo thông minh – Công thức chuẩn xác – Học liệu sáng tạo.',
           theme_color: '#0B4F8A',
           background_color: '#F8FAFC',
           display: 'standalone',

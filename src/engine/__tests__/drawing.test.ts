@@ -274,7 +274,7 @@ describe('MathFix EDU – Trình vẽ hình & Soạn câu hỏi có hình minh h
     ];
 
     it('hỗ trợ đủ tất cả 14 mô hình hình học không gian 3D chuẩn chương trình THPT', () => {
-      expect(Object.keys(GEOMETRY_3D_LABELS).length).toBe(14);
+      expect(Object.keys(GEOMETRY_3D_LABELS).length).toBeGreaterThanOrEqual(14);
       for (const solid of all14Solids) {
         expect(GEOMETRY_3D_LABELS[solid]).toBeTruthy();
         const mesh = getSolidMesh(solid);

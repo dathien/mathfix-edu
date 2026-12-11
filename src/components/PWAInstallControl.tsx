@@ -40,10 +40,10 @@ export const PWAInstallControl: React.FC<PWAInstallControlProps> = ({
         type="button"
         onClick={handleClick}
         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[15px] font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        title="Cài đặt MathFix EDU để dùng ngoại tuyến như ứng dụng máy tính"
+        title="Cài đặt MathFix EDU Studio để dùng ngoại tuyến như ứng dụng máy tính"
       >
         <Download className="h-4 w-4 text-[#0B4F8A]" aria-hidden="true" />
-        <span>Cài ứng dụng</span>
+        <span>Cài App dùng offline</span>
       </button>
 
       {showManualGuide && (
@@ -56,7 +56,7 @@ export const PWAInstallControl: React.FC<PWAInstallControlProps> = ({
           <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-4">
               <h2 id="pwa-guide-title" className="text-lg font-semibold text-slate-900">
-                Hướng dẫn cài đặt MathFix EDU ngoại tuyến
+                Hướng dẫn cài đặt MathFix EDU Studio ngoại tuyến
               </h2>
               <button
                 type="button"

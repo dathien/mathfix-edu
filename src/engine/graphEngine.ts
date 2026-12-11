@@ -684,3 +684,487 @@ export function renderGraphPlotToSvg(state: GraphPlotState): string {
   }
   return renderCoordinateGraphSvg(state);
 }
+
+// ============================================================================
+// 4. AUTOMATIC FUNCTION ANALYSIS (DOMAIN, DERIVATIVE, ROOTS, EXTREMA, ASYMPTOTES)
+//    Explicitly distinguishes EXACT (fraction / radical) vs APPROXIMATE values!
+// ============================================================================
+export interface AnalyzedNumberValue {
+  numeric: number;
+  display: string;
+  isExact: boolean;
+}
+
+export interface FunctionAnalysisResult {
+  expression: string;
+  domainDescription: string;
+  derivativeDescription: string;
+  roots: AnalyzedNumberValue[];
+  criticalPoints: Array<{ x: AnalyzedNumberValue; y: AnalyzedNumberValue; kind: 'max' | 'min' | 'inflection' }>;
+  verticalAsymptotes: AnalyzedNumberValue[];
+  horizontalAsymptotes: string[];
+  obliqueAsymptote: string | null;
+  increasingIntervals: string[];
+  decreasingIntervals: string[];
+  suggestedVariationColumns: GraphPlotState['tableColumns'];
+}
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+/**
+ * Formats a computed number as an EXACT integer/fraction/simple radical if within 1e-6 tolerance,
+ * otherwise clearly marks it as approximate (`≈ ...`).
+ */
+export function formatExactOrApprox(val: number): AnalyzedNumberValue {
+  if (!Number.isFinite(val)) {
+    return { numeric: val, display: val > 0 ? '+∞' : '-∞', isExact: true };
+  }
+  if (Math.abs(val) < 1e-7) return { numeric: 0, display: '0', isExact: true };
+
+  // Integer check
+  const nearestInt = Math.round(val);
+  if (Math.abs(val - nearestInt) < 1e-6) {
+    return { numeric: nearestInt, display: String(nearestInt), isExact: true };
+  }
+
+  // Simple rational p/q (q <= 12)
+  for (let q = 2; q <= 12; q++) {
+    const p = Math.round(val * q);
+    if (Math.abs(val - p / q) < 1e-6) {
+      const g = gcdInt(p, q);
+      return { numeric: p / q, display: `${p / g}/${q / g}`, isExact: true };
+    }
+  }
+
+  // Simple radicals k*sqrt(r)/d for r in {2,3,5,6,7}
+  for (const r of [2, 3, 5, 6, 7]) {
+    const sr = Math.sqrt(r);
+    for (const d of [1, 2, 3, 4]) {
+      const k = Math.round((val * d) / sr);
+      if (k !== 0 && Math.abs(val - (k * sr) / d) < 1e-5) {
+        const sign = k < 0 ? '-' : '';
+        const ak = Math.abs(k);
+        const coeff = ak === 1 ? '' : String(ak);
+        const denom = d === 1 ? '' : `/${d}`;
+        return { numeric: (k * sr) / d, display: `${sign}${coeff}√${r}${denom}`, isExact: true };
+      }
+    }
+  }
+
+  // Multiples of pi/k
+  for (const d of [1, 2, 3, 4, 6]) {
+    const k = Math.round((val * d) / Math.PI);
+    if (k !== 0 && Math.abs(val - (k * Math.PI) / d) < 1e-5) {
+      const sign = k < 0 ? '-' : '';
+      const ak = Math.abs(k);
+      const coeff = ak === 1 ? '' : String(ak);
+      const denom = d === 1 ? '' : `/${d}`;
+      return { numeric: (k * Math.PI) / d, display: `${sign}${coeff}π${denom}`, isExact: true };
+    }
+  }
+
+  return {
+    numeric: val,
+    display: `≈ ${Number(val.toFixed(3))}`,
+    isExact: false,
+  };
+}
+
+function numericalDerivative(expr: string, x: number): number {
+  const h = 1e-5;
+  const f1 = evaluateMathExpression(expr, x + h);
+  const f0 = evaluateMathExpression(expr, x - h);
+  if (!Number.isFinite(f1) || !Number.isFinite(f0)) return NaN;
+  return (f1 - f0) / (2 * h);
+}
+
+function bisectZero(fn: (x: number) => number, a: number, b: number): number {
+  let lo = a;
+  let hi = b;
+  let flo = fn(lo);
+  for (let iter = 0; iter < 42; iter++) {
+    const mid = (lo + hi) / 2;
+    const fmid = fn(mid);
+    if (!Number.isFinite(fmid)) break;
+    if (Math.abs(fmid) < 1e-10) return mid;
+    if (flo * fmid <= 0) {
+      hi = mid;
+    } else {
+      lo = mid;
+      flo = fmid;
+    }
+  }
+  return (lo + hi) / 2;
+}
+
+function trySymbolicDerivativeLabel(rawExpr: string): string {
+  const s = latexToGraphExpression(rawExpr).replace(/\s+/g, '');
+  if (s === 'sin(x)') return "y' = cos(x)";
+  if (s === 'cos(x)') return "y' = -sin(x)";
+  if (s === 'tan(x)') return "y' = 1 / cos²(x)";
+  if (s === 'ln(x)') return "y' = 1 / x";
+  if (s === 'exp(x)' || s === 'e^x') return "y' = e^x";
+  if (s === '2^x') return "y' = 2^x · ln(2)";
+
+  // Simple polynomial parser: sum of c*x^p terms
+  if (/^[+-]?(\d*\.?\d*\*?x(\^\d+)?|\d+\.?\d*)([+-](\d*\.?\d*\*?x(\^\d+)?|\d+\.?\d*))*$/.test(s)) {
+    const terms = s.match(/[+-]?[^+-]+/g) || [];
+    const derivParts: string[] = [];
+    for (const term of terms) {
+      const m = term.match(/^([+-]?)(\d*\.?\d*)\*?x(?:\^(\d+))?$/);
+      if (!m) continue; // constant differentiates to 0
+      const sign = m[1] === '-' ? -1 : 1;
+      const coeff = m[2] ? parseFloat(m[2]) : 1;
+      const deg = m[3] ? parseInt(m[3], 10) : 1;
+      const nc = sign * coeff * deg;
+      const nd = deg - 1;
+      if (nc === 0) continue;
+      const prefix = derivParts.length > 0 && nc > 0 ? '+' : '';
+      if (nd === 0) derivParts.push(`${prefix}${nc}`);
+      else if (nd === 1) derivParts.push(`${prefix}${nc === 1 ? '' : nc === -1 ? '-' : nc}x`);
+      else derivParts.push(`${prefix}${nc === 1 ? '' : nc === -1 ? '-' : nc}x^${nd}`);
+    }
+    return `y' = ${derivParts.length > 0 ? derivParts.join(' ') : '0'} (chính xác)`;
+  }
+
+  return "y' = f'(x) (tính đạo hàm số học chính xác cao)";
+}
+
+/**
+ * Automatically analyzes a mathematical function on [xMin, xMax] and produces
+ * domain, derivative, roots, critical points, asymptotes, monotonicity intervals,
+ * and ready-to-edit Variation Table columns.
+ */
+export function analyzeFunctionExpression(
+  rawExpr: string,
+  xMin = -6,
+  xMax = 6
+): FunctionAnalysisResult {
+  const expr = latexToGraphExpression(rawExpr);
+  const steps = 600;
+  const dx = (xMax - xMin) / steps;
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const dys: number[] = [];
+
+  for (let i = 0; i <= steps; i++) {
+    const x = xMin + i * dx;
+    const y = evaluateMathExpression(expr, x);
+    const dy = Number.isFinite(y) ? numericalDerivative(expr, x) : NaN;
+    xs.push(x);
+    ys.push(y);
+    dys.push(dy);
+  }
+
+  const rootsRaw: number[] = [];
+  const critRaw: number[] = [];
+  const vertAsymRaw: number[] = [];
+
+  for (let i = 1; i <= steps; i++) {
+    const x0 = xs[i - 1], x1 = xs[i];
+    const y0 = ys[i - 1], y1 = ys[i];
+    const dy0 = dys[i - 1], dy1 = dys[i];
+
+    // Vertical asymptote / pole detection
+    if (
+      (!Number.isFinite(y0) && Number.isFinite(y1)) ||
+      (Number.isFinite(y0) && !Number.isFinite(y1)) ||
+      (Number.isFinite(y0) && Number.isFinite(y1) && Math.abs(y1 - y0) > 25 && Math.sign(y0) !== Math.sign(y1))
+    ) {
+      const pole = (x0 + x1) / 2;
+      const leftCheck = evaluateMathExpression(expr, pole - 1e-4);
+      const rightCheck = evaluateMathExpression(expr, pole + 1e-4);
+      if (
+        !Number.isFinite(evaluateMathExpression(expr, Math.round(pole * 10) / 10)) ||
+        Math.abs(leftCheck) > 40 ||
+        Math.abs(rightCheck) > 40
+      ) {
+        if (!vertAsymRaw.some((v) => Math.abs(v - pole) < 0.08)) {
+          vertAsymRaw.push(pole);
+        }
+      }
+      continue;
+    }
+
+    if (!Number.isFinite(y0) || !Number.isFinite(y1)) continue;
+
+    // Root detection (sign change or touching zero)
+    if (Math.abs(y0) < 1e-5) {
+      if (!rootsRaw.some((r) => Math.abs(r - x0) < 0.05)) rootsRaw.push(x0);
+    } else if (y0 * y1 < 0 && Math.abs(y1 - y0) < 20) {
+      const r = bisectZero((t) => evaluateMathExpression(expr, t), x0, x1);
+      if (!rootsRaw.some((v) => Math.abs(v - r) < 0.05)) rootsRaw.push(r);
+    }
+
+    // Critical point detection (f'(x) = 0)
+    if (Number.isFinite(dy0) && Number.isFinite(dy1)) {
+      if (dy0 * dy1 < 0 && Math.abs(dy1 - dy0) < 50) {
+        const c = bisectZero((t) => numericalDerivative(expr, t), x0, x1);
+        if (!critRaw.some((v) => Math.abs(v - c) < 0.05)) critRaw.push(c);
+      } else if (Math.abs(dy0) < 1e-4) {
+        if (!critRaw.some((v) => Math.abs(v - x0) < 0.05)) critRaw.push(x0);
+      }
+    }
+  }
+
+  // Check horizontal and oblique asymptotes at ±1e4
+  const horizontalAsymptotes: string[] = [];
+  let obliqueAsymptote: string | null = null;
+  const fPosBig = evaluateMathExpression(expr, 1000);
+  const fPosBigger = evaluateMathExpression(expr, 2000);
+  const fNegBig = evaluateMathExpression(expr, -1000);
+  const fNegBigger = evaluateMathExpression(expr, -2000);
+
+  if (Number.isFinite(fPosBig) && Number.isFinite(fPosBigger) && Math.abs(fPosBig - fPosBigger) < 1e-2) {
+    const ha = formatExactOrApprox(fPosBigger);
+    horizontalAsymptotes.push(`y = ${ha.display} (x → +∞)`);
+  }
+  if (Number.isFinite(fNegBig) && Number.isFinite(fNegBigger) && Math.abs(fNegBig - fNegBigger) < 1e-2) {
+    const ha = formatExactOrApprox(fNegBigger);
+    if (!horizontalAsymptotes.some((h) => h.startsWith(`y = ${ha.display}`))) {
+      horizontalAsymptotes.push(`y = ${ha.display} (x → -∞)`);
+    }
+  }
+  if (horizontalAsymptotes.length === 0 && Number.isFinite(fPosBig) && Number.isFinite(fPosBigger)) {
+    const slope1 = fPosBig / 1000;
+    const slope2 = fPosBigger / 2000;
+    if (Math.abs(slope1 - slope2) < 1e-2 && Math.abs(slope2) > 1e-3 && Math.abs(slope2) < 100) {
+      const b1 = fPosBig - slope2 * 1000;
+      const b2 = fPosBigger - slope2 * 2000;
+      if (Math.abs(b1 - b2) < 5e-2) {
+        const aFmt = formatExactOrApprox(slope2);
+        const bFmt = formatExactOrApprox(b2);
+        obliqueAsymptote = `y = ${aFmt.display}x ${bFmt.numeric >= 0 ? '+' : ''} ${bFmt.display}`;
+      }
+    }
+  }
+
+  // Domain summary
+  const hasLeftUndefined = !Number.isFinite(evaluateMathExpression(expr, -50));
+  let domainDescription = 'D = ℝ';
+  if (/\bln\s*\(\s*x\s*\)|\blog\s*\(\s*x\s*\)/.test(expr)) {
+    domainDescription = 'D = (0; +∞)';
+  } else if (/\bsqrt\s*\(\s*x\s*\)/.test(expr)) {
+    domainDescription = 'D = [0; +∞)';
+  } else if (vertAsymRaw.length > 0) {
+    const excluded = vertAsymRaw.map((v) => formatExactOrApprox(v).display).join('; ');
+    domainDescription = `D = ℝ \\ {${excluded}}`;
+  } else if (hasLeftUndefined) {
+    const firstValid = xs.find((_, i) => Number.isFinite(ys[i]));
+    if (firstValid !== undefined) {
+      domainDescription = `D ⊂ [${formatExactOrApprox(firstValid).display}; +∞)`;
+    }
+  }
+
+  // Classify critical points & build monotonicity intervals + Variation Table columns
+  const criticalPoints = critRaw.map((cx) => {
+    const cy = evaluateMathExpression(expr, cx);
+    const dLeft = numericalDerivative(expr, cx - 1e-2);
+    const dRight = numericalDerivative(expr, cx + 1e-2);
+    const kind: 'max' | 'min' | 'inflection' =
+      dLeft > 0 && dRight < 0 ? 'max' : dLeft < 0 && dRight > 0 ? 'min' : 'inflection';
+    return {
+      x: formatExactOrApprox(cx),
+      y: formatExactOrApprox(cy),
+      kind,
+    };
+  });
+
+  // Merge sorted key x milestones (poles + critical points)
+  type KeyNode = { x: number; label: string; kind: 'pole' | 'crit'; yLabel: string };
+  const milestones: KeyNode[] = [
+    ...vertAsymRaw.map((v) => ({
+      x: v,
+      label: formatExactOrApprox(v).display,
+      kind: 'pole' as const,
+      yLabel: '||',
+    })),
+    ...criticalPoints.map((c) => ({
+      x: c.x.numeric,
+      label: c.x.display,
+      kind: 'crit' as const,
+      yLabel: c.y.display,
+    })),
+  ].sort((a, b) => a.x - b.x);
+
+  const increasingIntervals: string[] = [];
+  const decreasingIntervals: string[] = [];
+  const suggestedVariationColumns: GraphPlotState['tableColumns'] = [];
+
+  const leftBoundLabel = domainDescription.includes('(0;') ? '0' : '-∞';
+  const boundaries = [
+    { x: xMin, label: leftBoundLabel, kind: 'edge' as const, yLabel: '' },
+    ...milestones,
+    { x: xMax, label: '+∞', kind: 'edge' as const, yLabel: '' },
+  ];
+
+  for (let i = 0; i < boundaries.length; i++) {
+    const cur = boundaries[i];
+    const next = boundaries[i + 1];
+    let trend: 'up' | 'down' | 'none' = 'none';
+    if (next) {
+      const sampleX =
+        i === 0
+          ? milestones.length > 0
+            ? milestones[0].x - 0.5
+            : 0
+          : i === boundaries.length - 2
+          ? cur.x + 0.5
+          : (cur.x + next.x) / 2;
+      const dMid = numericalDerivative(expr, sampleX);
+      if (Number.isFinite(dMid)) {
+        if (dMid > 1e-4) {
+          trend = 'up';
+          increasingIntervals.push(`(${cur.label}; ${next.label})`);
+        } else if (dMid < -1e-4) {
+          trend = 'down';
+          decreasingIntervals.push(`(${cur.label}; ${next.label})`);
+        }
+      }
+    }
+
+    const yVal =
+      cur.kind === 'crit'
+        ? cur.yLabel
+        : cur.kind === 'pole'
+        ? '∞'
+        : i === 0
+        ? trend === 'up'
+          ? '-∞'
+          : '+∞'
+        : boundaries[i - 1]
+        ? suggestedVariationColumns[i - 1]?.trend === 'up'
+          ? '+∞'
+          : '-∞'
+        : '+∞';
+
+    suggestedVariationColumns.push({
+      xLabel: cur.label,
+      signOrZero: cur.kind === 'pole' ? '||' : cur.kind === 'crit' ? '0' : '',
+      yValue: yVal,
+      trend,
+    });
+  }
+
+  return {
+    expression: expr,
+    domainDescription,
+    derivativeDescription: trySymbolicDerivativeLabel(rawExpr),
+    roots: rootsRaw.map(formatExactOrApprox),
+    criticalPoints,
+    verticalAsymptotes: vertAsymRaw.map(formatExactOrApprox),
+    horizontalAsymptotes,
+    obliqueAsymptote,
+    increasingIntervals,
+    decreasingIntervals,
+    suggestedVariationColumns,
+  };
+}
+
+// ============================================================================
+// 5. LATEX EXPORTERS: TIKZ, PGFPLOTS, TKZ-TAB
+// ============================================================================
+export function exportGraphToPgfPlots(state: GraphPlotState): string {
+  const visible = state.expressions.filter((e) => e.visible && e.expression.trim());
+  const lines: string[] = [
+    '% Đồ thị hàm số PGFPlots — Xuất tự động từ MathFix EDU Studio',
+    '\\begin{tikzpicture}',
+    '  \\begin{axis}[',
+    '    axis lines=middle,',
+    '    xlabel={$x$}, ylabel={$y$},',
+    `    xmin=${state.xMin}, xmax=${state.xMax},`,
+    `    ymin=${state.yMin}, ymax=${state.yMax},`,
+    state.showGrid ? '    grid=major,' : '    grid=none,',
+    '    samples=160, smooth,',
+    '    restrict y to domain=' + `${state.yMin - 5}:${state.yMax + 5},`,
+    '    unbounded coords=jump,',
+    '  ]',
+  ];
+
+  for (const item of visible) {
+    const domMin = item.domainMin != null ? item.domainMin : state.xMin;
+    const domMax = item.domainMax != null ? item.domainMax : state.xMax;
+    const style = item.strokeStyle === 'dashed' ? 'dashed' : item.strokeStyle === 'dotted' ? 'dotted' : 'solid';
+    const pgfExpr = latexToGraphExpression(item.expression).replace(/\bpi\b/g, '3.14159');
+    lines.push(`    \\addplot[blue, thick, ${style}, domain=${domMin}:${domMax}] {${pgfExpr}};`);
+    if (item.label) {
+      lines.push(`    \\addlegendentry{$${item.label.replace(/^y\s*=\s*/i, 'y = ')}$}`);
+    }
+  }
+
+  lines.push('  \\end{axis}', '\\end{tikzpicture}');
+  return lines.join('\n');
+}
+
+export function exportGraphToTikz(state: GraphPlotState): string {
+  const visible = state.expressions.filter((e) => e.visible && e.expression.trim());
+  const lines: string[] = [
+    '% Đồ thị hàm số TikZ — Xuất tự động từ MathFix EDU Studio',
+    '\\begin{tikzpicture}[scale=0.9, >=stealth]',
+  ];
+  if (state.showGrid) {
+    lines.push(`  \\draw[help lines, color=gray!30] (${state.xMin},${state.yMin}) grid (${state.xMax},${state.yMax});`);
+  }
+  if (state.showAxes) {
+    lines.push(`  \\draw[->, thick] (${state.xMin},0) -- (${state.xMax + 0.4},0) node[right] {$x$};`);
+    lines.push(`  \\draw[->, thick] (0,${state.yMin}) -- (0,${state.yMax + 0.4}) node[above] {$y$};`);
+    lines.push('  \\node[below left] at (0,0) {$O$};');
+  }
+  lines.push(`  \\clip (${state.xMin},${state.yMin}) rectangle (${state.xMax},${state.yMax});`);
+  for (const item of visible) {
+    const tikzExpr = latexToGraphExpression(item.expression).replace(/\bx\b/g, '(\\x)');
+    lines.push(`  \\draw[blue, very thick, samples=120, domain=${state.xMin}:${state.xMax}] plot (\\x, {${tikzExpr}});`);
+  }
+  lines.push('\\end{tikzpicture}');
+  return lines.join('\n');
+}
+
+export function exportVariationTableToTkzTab(state: GraphPlotState): string {
+  const cols = state.tableColumns.length >= 2 ? state.tableColumns : createDefaultGraphState().tableColumns;
+  const xLabels = cols.map((c) => `$${c.xLabel.replace(/∞/g, '\\infty')}$`).join(', ');
+
+  // Build \tkzTabLine tokens: , sign, mark, sign, ...
+  const lineParts: string[] = [''];
+  cols.forEach((c, idx) => {
+    if (idx > 0 && idx < cols.length - 1) {
+      lineParts.push(c.signOrZero === '||' ? 'd' : c.signOrZero === '0' ? '0' : '');
+    }
+    if (idx < cols.length - 1) {
+      const sign = c.trend === 'up' ? '+' : c.trend === 'down' ? '-' : c.signOrZero || '+';
+      lineParts.push(sign);
+    }
+  });
+  lineParts.push('');
+
+  // Build \tkzTabVar tokens
+  const varParts: string[] = cols.map((c, idx) => {
+    const val = `$${(c.yValue || '').replace(/∞/g, '\\infty')}$`;
+    if (c.signOrZero === '||') {
+      const prevUp = idx > 0 && cols[idx - 1].trend === 'up';
+      return prevUp ? `+D-/$+\\infty$/$-\\infty$` : `-D+/$-\\infty$/$+\\infty$`;
+    }
+    if (idx === 0) return c.trend === 'up' ? `-/${val}` : `+/${val}`;
+    const prevTrend = cols[idx - 1].trend;
+    return prevTrend === 'up' ? `+/${val}` : `-/${val}`;
+  });
+
+  const lines: string[] = [
+    '% Bảng biến thiên chuẩn tkz-tab — Xuất tự động từ MathFix EDU Studio',
+    '\\begin{tikzpicture}',
+    `  \\tkzTabInit[lgt=1.3, espcl=2.4]{$x$/0.8, $${state.tableDerivLabel || "y'"}$/0.8, $${state.tableFuncLabel || 'y'}$/2.2}{${xLabels}}`,
+    `  \\tkzTabLine{${lineParts.join(', ')}}`,
+    `  \\tkzTabVar{${varParts.join(', ')}}`,
+    '\\end{tikzpicture}',
+  ];
+  return lines.join('\n');
+}

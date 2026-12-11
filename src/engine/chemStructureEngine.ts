@@ -301,3 +301,97 @@ export function renderChemStructureToSvg(state: ChemStructureState): string {
   ${atomsSvg}
 </svg>`;
 }
+
+/**
+ * Exports the teacher's drawn chemical structure to Chemfig LaTeX code (`\chemfig{...}`).
+ * Respects all user-entered elements, charges, and bond orders without altering chemical identity.
+ */
+export function exportChemStructureToChemfig(state: ChemStructureState): string {
+  if (state.atoms.length === 0) return '\\chemfig{}';
+
+  // Detect 6-member aromatic ring (benzene-like) cleanly
+  if (state.atoms.length === 6 && state.bonds.length === 6 && state.atoms.every((a) => a.element === 'C' && !a.labelOverride)) {
+    const doubleCount = state.bonds.filter((b) => b.order === 2).length;
+    if (doubleCount === 3) return '\\chemfig{*6(=-=-=-)}';
+    return '\\chemfig{*6(------)}';
+  }
+
+  const atomById = new Map(state.atoms.map((a) => [a.id, a]));
+  const adj = new Map<string, Array<{ to: string; order: 1 | 2 | 3 }>>();
+  for (const a of state.atoms) adj.set(a.id, []);
+  for (const b of state.bonds) {
+    adj.get(b.from)?.push({ to: b.to, order: b.order });
+    adj.get(b.to)?.push({ to: b.from, order: b.order });
+  }
+
+  const atomText = (a: ChemAtomNode): string => {
+    if (a.labelOverride?.trim()) return a.labelOverride.trim();
+    const impH = computeImplicitHydrogens(state, a);
+    const hStr = impH === 0 ? '' : impH === 1 ? 'H' : `H_${impH}`;
+    const chg = a.charge ? (a.charge > 0 ? `^{${a.charge === 1 ? '+' : `${a.charge}+`}}` : `^{${a.charge === -1 ? '-' : `${Math.abs(a.charge)}-`}}`) : '';
+    return `${a.element}${state.displayMode === 'skeletal' && a.element === 'C' && !chg ? '' : hStr}${chg}`;
+  };
+
+  const bondSymbol = (order: 1 | 2 | 3) => (order === 2 ? '=' : order === 3 ? '~' : '-');
+  const visited = new Set<string>();
+
+  function dfs(id: string): string {
+    visited.add(id);
+    const cur = atomById.get(id)!;
+    let out = atomText(cur);
+    const neighbors = (adj.get(id) || []).filter((n) => !visited.has(n.to));
+    neighbors.forEach((n, idx) => {
+      const target = atomById.get(n.to)!;
+      const deg = Math.round((Math.atan2(cur.y - target.y, target.x - cur.x) * 180) / Math.PI);
+      const anglePart = `[:${deg}]`;
+      const branch = `${bondSymbol(n.order)}${anglePart}${dfs(n.to)}`;
+      out += idx < neighbors.length - 1 ? `(${branch})` : branch;
+    });
+    return out;
+  }
+
+  const parts: string[] = [];
+  for (const a of state.atoms) {
+    if (!visited.has(a.id)) parts.push(dfs(a.id));
+  }
+  return `\\chemfig{${parts.join(' + ')}}`;
+}
+
+/**
+ * Exports a compact mhchem `\ce{...}` molecular formula computed strictly from drawn atoms.
+ */
+export function exportChemStructureToMhchem(state: ChemStructureState): string {
+  if (state.atoms.length === 0) return '\\ce{}';
+  const counts: Record<string, number> = {};
+  let totalCharge = 0;
+
+  for (const a of state.atoms) {
+    const el = a.labelOverride?.trim() || a.element;
+    counts[el] = (counts[el] || 0) + 1;
+    if (!a.labelOverride) {
+      const impH = computeImplicitHydrogens(state, a);
+      if (impH > 0) counts.H = (counts.H || 0) + impH;
+    }
+    totalCharge += a.charge || 0;
+  }
+
+  // Hill system order: C, H, then alphabetical
+  const orderedKeys = Object.keys(counts).sort((a, b) => {
+    if (a === 'C') return -1;
+    if (b === 'C') return 1;
+    if (a === 'H') return -1;
+    if (b === 'H') return 1;
+    return a.localeCompare(b);
+  });
+
+  const formula = orderedKeys
+    .map((k) => `${k}${counts[k] > 1 ? counts[k] : ''}`)
+    .join('');
+  const chargeStr =
+    totalCharge === 0
+      ? ''
+      : totalCharge > 0
+      ? `^{${totalCharge === 1 ? '+' : `${totalCharge}+`}}`
+      : `^{${totalCharge === -1 ? '-' : `${Math.abs(totalCharge)}-`}}`;
+  return `\\ce{${formula}${chargeStr}}`;
+}

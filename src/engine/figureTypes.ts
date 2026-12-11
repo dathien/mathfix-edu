@@ -137,7 +137,7 @@ export interface DiagramScene {
 }
 
 // ============================================================================
-// 2. 3D SPATIAL GEOMETRY STATE (14 MODELS — SECTION IV)
+// 2. 3D SPATIAL GEOMETRY STATE (32 DISTINCT MODELS — STUDIO SECTION 7)
 // ============================================================================
 export type Geometry3DSolidType =
   | 'cube'
@@ -153,7 +153,56 @@ export type Geometry3DSolidType =
   | 'space_line'
   | 'intersection_line'
   | 'cross_section'
-  | 'oxyz_axes';
+  | 'oxyz_axes'
+  // 18 Additional Distinct 3D Models (Total: 32)
+  | 'regular_triangular_pyramid'
+  | 'right_triangular_pyramid'
+  | 'right_square_pyramid'
+  | 'rectangular_pyramid'
+  | 'trapezoid_pyramid'
+  | 'pentagonal_pyramid'
+  | 'hexagonal_pyramid'
+  | 'regular_tetrahedron'
+  | 'right_triangular_prism'
+  | 'oblique_triangular_prism'
+  | 'regular_pentagonal_prism'
+  | 'regular_hexagonal_prism'
+  | 'pyramid_frustum_square'
+  | 'pyramid_frustum_triangle'
+  | 'cone_frustum'
+  | 'regular_octahedron'
+  | 'sphere_cutting_plane'
+  | 'cone_axial_section';
+
+export interface Geometry3DCustomPoint {
+  id: string;
+  label: string;
+  kind: 'midpoint' | 'centroid' | 'altitude_foot' | 'ratio';
+  refs: string[];
+  ratio?: number;
+}
+
+export interface Geometry3DCustomSegment {
+  id: string;
+  a: string;
+  b: string;
+  dashed?: boolean;
+  accent?: boolean;
+}
+
+export interface Geometry3DCustomMark {
+  id: string;
+  kind: 'right_angle' | 'angle' | 'parallel';
+  vertices: [string, string, string];
+}
+
+export interface Geometry3DSlicePlane {
+  enabled: boolean;
+  nx: number;
+  ny: number;
+  nz: number;
+  offset: number;
+}
 
 export interface Geometry3DState {
   solidType: Geometry3DSolidType;
@@ -167,6 +216,10 @@ export interface Geometry3DState {
   strokeColor: string;
   accentColor: string;
   customLabels: Record<string, string>; // e.g. { S: "S", A: "A", B: "B", C: "C", D: "D" }
+  customPoints?: Geometry3DCustomPoint[];
+  customSegments?: Geometry3DCustomSegment[];
+  customMarks?: Geometry3DCustomMark[];
+  slicePlane?: Geometry3DSlicePlane;
 }
 
 // ============================================================================

@@ -1204,6 +1204,23 @@ export const VectorCanvasStudio: React.FC<VectorCanvasStudioProps> = ({
           </button>
           <button
             type="button"
+            onClick={async () => {
+              const { exportDiagramSceneToLatex } = await import('../../engine/diagramRenderer');
+              const code = exportDiagramSceneToLatex(scene);
+              try {
+                await navigator.clipboard.writeText(code);
+                setStatusMsg('Đã sao chép mã TikZ / Circuitikz vào clipboard.');
+              } catch {
+                setStatusMsg('Đã tạo mã TikZ / Circuitikz.');
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14.5px] font-medium border border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100"
+          >
+            <Copy className="w-4 h-4" />
+            <span>Sao chép TikZ / Circuitikz</span>
+          </button>
+          <button
+            type="button"
             onClick={handleSaveTemplate}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[14.5px] font-medium border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
           >
